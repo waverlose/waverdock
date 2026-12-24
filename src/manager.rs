@@ -1,3 +1,6 @@
+#[path = "pomodoro.rs"]
+mod pomodoro;
+pub use pomodoro::Pomodoro;
 #[path = "intro.rs"]
 mod intro;
 use super::*;
@@ -1175,7 +1178,7 @@ mod tests {
             assert!(g.hit(54, H - 42) == Some(Minimize));
             g.tab = 4;
             g.draw(&opt, &paths, &icons, false);
-            for i in 0..7 {
+            for i in 0..widgets::ALL.len() as i32 {
                 assert!(g.hit(280 + i % 3 * 154, 132 + i / 3 * 154) == Some(Widget(i as usize)));
             }
             assert!(g.hit(695, 42) == Some(Filter(true)));
@@ -1190,7 +1193,7 @@ mod tests {
             assert!(!g.gallery.interactive);
             opt.style.effects = true;
             g.gallery.added = true;
-            opt.widgets = [false, false, true, false, true, false, false];
+            opt.widgets = [false, false, true, false, true, false, false, false];
             g.draw(&opt, &paths, &icons, false);
             assert!(g.hit(270, 123) == Some(Widget(2)));
             assert!(g.hit(470, 123) == Some(Widget(4)));

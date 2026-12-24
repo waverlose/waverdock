@@ -10,8 +10,9 @@ pub enum Kind {
     Network,
     Volume,
     Memo,
+    Pomodoro,
 }
-pub const ALL: [Kind; 7] = [
+pub const ALL: [Kind; 8] = [
     Kind::Clock,
     Kind::Monitor,
     Kind::Capture,
@@ -19,6 +20,7 @@ pub const ALL: [Kind; 7] = [
     Kind::Network,
     Kind::Volume,
     Kind::Memo,
+    Kind::Pomodoro,
 ];
 impl Kind {
     pub fn title(self) -> &'static str {
@@ -30,6 +32,7 @@ impl Kind {
             Self::Network => "网络速度",
             Self::Volume => "音量与设备",
             Self::Memo => "备忘录",
+            Self::Pomodoro => "番茄钟",
         }
     }
     pub fn width(self) -> f32 {
@@ -40,6 +43,7 @@ impl Kind {
             Self::Battery => 90.,
             Self::Network => 112.,
             Self::Volume => 96.,
+            Self::Pomodoro => 106.,
         }
     }
 }
@@ -74,7 +78,11 @@ pub fn list(flags: [bool; ALL.len()], theme: manager::Theme) -> Vec<Widget> {
                 feed: (kind == Kind::Monitor).then(metrics::start),
                 theme,
             };
-            item.refresh();
+            if kind == Kind::Pomodoro {
+                item.tomato("25:00", 1., false, false);
+            } else {
+                item.refresh();
+            }
             item
         })
         .collect()
@@ -83,6 +91,10 @@ fn percent(v: Option<u32>) -> String {
     v.map_or_else(|| "—".into(), |n| format!("{n}%"))
 }
 impl Widget {
+    pub fn tomato(&mut self, time: &str, ratio: f32, running: bool, rest: bool) {
+        self.label = if rest { "休息" } else { "专注" }.into();
+        self.face = Face::Tile(timer_tile(self.theme, time, ratio, running, rest));
+    }
     pub fn refresh(&mut self) -> bool {
         let values = self
             .feed
@@ -91,6 +103,7 @@ impl Widget {
             .unwrap_or_default();
         let label = match self.kind {
             Kind::Volume => audio::state().text(),
+            Kind::Pomodoro => return false,
             Kind::Clock => unsafe {
                 let mut t = zeroed();
                 GetLocalTime(&mut t);
@@ -202,6 +215,7 @@ fn tile(kind: Kind, theme: manager::Theme, label: &str, values: metrics::Values)
             match kind {
                 Kind::Clock => -92,
                 Kind::Volume => -64,
+                Kind::Pomodoro => -75,
                 Kind::Battery => -68,
                 Kind::Network => -46,
                 _ => -38,
@@ -238,7 +252,9 @@ fn tile(kind: Kind, theme: manager::Theme, label: &str, values: metrics::Values)
                 DT_SINGLELINE | DT_VCENTER | align,
             );
         };
-        if kind == Kind::Volume {
+        if kind == Kind::Pomodoro {
+            text(label, 108, width - 12, 78, DT_CENTER);
+        } else if kind == Kind::Volume {
             text(label, 0, width, 63, DT_CENTER);
             panel(&mut p, 44., 116., width as f32 - 88., 12., 6., track);
             if let Ok(pct) = label.trim_end_matches('%').parse::<f32>() {
@@ -294,7 +310,7 @@ fn tile(kind: Kind, theme: manager::Theme, label: &str, values: metrics::Values)
 #[test]
 fn independent_capture() {
     let w = list(
-        [false, false, true, false, false, false, false],
+        [false, false, true, false, false, false, false, false],
         manager::Theme::Black,
     );
     assert_eq!(w.len(), 1);
@@ -378,4 +394,76 @@ fn memo_icon(theme: manager::Theme) -> AppIcon {
         panel(&mut p, 56., 56. + 20. * i as f32, len, 7., 3.5, ink);
     }
     AppIcon::new(p)
+}
+
+pub fn timer_tile(
+    theme: manager::Theme,
+    time: &str,
+    ratio: f32,
+    running: bool,
+    rest: bool,
+) -> Pixmap {
+    let mut p = tile(Kind::Pomodoro, theme, time, [None; 3]);
+    let fg = match theme {
+        manager::Theme::Black => [247, 247, 250, 255],
+        manager::Theme::White => [38, 39, 44, 255],
+        manager::Theme::Purple => [118, 72, 211, 255],
+    };
+    let mut line = |pts: &[(f32, f32)], width: f32, alpha: u8| {
+        let mut path = PathBuilder::new();
+        path.move_to(pts[0].0, pts[0].1);
+        for &(x, y) in &pts[1..] {
+            path.line_to(x, y);
+        }
+        let mut ink = Paint::default();
+        ink.set_color_rgba8(fg[0], fg[1], fg[2], alpha);
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        p.stroke_path(
+            &path.finish().unwrap(),
+            &ink,
+            &stroke,
+            Transform::identity(),
+            None,
+        );
+    };
+    for (amount, alpha) in [(1., 48), (ratio, 255)] {
+        let pts: Vec<_> = (0..=96)
+            .map(|n| {
+                let t = std::f32::consts::TAU * amount * n as f32 / 96.;
+                (66. + 39. * t.sin(), 80. - 39. * t.cos())
+            })
+            .collect();
+        line(&pts, 8., alpha);
+    }
+    if rest {
+        line(
+            &[
+                (48., 75.),
+                (51., 89.),
+                (57., 94.),
+                (73., 94.),
+                (79., 89.),
+                (81., 75.),
+                (48., 75.),
+            ],
+            5.,
+            255,
+        );
+        line(&[(80., 76.), (89., 77.), (88., 85.), (80., 86.)], 5., 255);
+        for x in [59., 70.] {
+            line(&[(x, 60.), (x, 66.)], 4., 255);
+        }
+    } else if running {
+        for x in [59., 73.] {
+            line(&[(x, 68.), (x, 92.)], 7., 255);
+        }
+    } else {
+        line(&[(57., 65.), (80., 80.), (57., 95.), (57., 65.)], 6., 255);
+    }
+    p
 }

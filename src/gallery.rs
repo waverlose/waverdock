@@ -210,6 +210,21 @@ impl Gallery {
                         );
                     }
                 }
+                Kind::Pomodoro => {
+                    let tile = widgets::timer_tile(c.style.theme, "25:00", 1., false, false);
+                    c.p.draw_pixmap(
+                        0,
+                        0,
+                        tile.as_ref(),
+                        &PixmapPaint {
+                            quality: FilterQuality::Bicubic,
+                            ..Default::default()
+                        },
+                        Transform::from_scale(c.s * 0.28, c.s * 0.28)
+                            .post_translate((cx as f32 - 52.64) * c.s, (cy as f32 - 22.4) * c.s),
+                        None,
+                    );
+                }
                 Kind::Memo => {
                     c.raw_rect(cx - 22, cy - 26, 44, 52, 8, accent);
                     c.rect(cx - 19, cy - 23, 38, 46, 5, paper);
@@ -319,7 +334,7 @@ impl Gallery {
             32
         } else if items
             .iter()
-            .all(|(_, kind)| matches!(kind, Kind::Memo | Kind::Capture))
+            .all(|(_, kind)| matches!(kind, Kind::Memo | Kind::Capture | Kind::Pomodoro))
         {
             0
         } else {

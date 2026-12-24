@@ -1,7 +1,16 @@
 use super::*;
 use crate::lang::pick;
 impl Canvas {
-    fn centered(&mut self, x: i32, y: i32, width: i32, size: i32, col: RGB, bold: bool, t: &str) {
+    pub(super) fn centered(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        size: i32,
+        col: RGB,
+        bold: bool,
+        t: &str,
+    ) {
         self.labels.push((
             x,
             y,

@@ -26,6 +26,18 @@ impl Tray {
         tray.register();
         tray
     }
+    pub unsafe fn notify(&self, body: &str) {
+        let mut data = self.0;
+        data.uFlags = NIF_INFO;
+        let title = w(lang::pick("WaverDock · 番茄钟", "WaverDock · Pomodoro"));
+        data.szInfoTitle[..title.len()].copy_from_slice(&title);
+        let msg = w(body);
+        if msg.len() <= data.szInfo.len() {
+            data.szInfo[..msg.len()].copy_from_slice(&msg);
+            data.dwInfoFlags = NIIF_NOSOUND;
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
     pub unsafe fn register(&self) {
         if Shell_NotifyIconW(NIM_ADD, &self.0) == 0 && Shell_NotifyIconW(NIM_MODIFY, &self.0) == 0 {
             SetTimer(self.0.hWnd, 87, 5000, None);

@@ -302,7 +302,8 @@ unsafe fn run() {
             }
         }
         opt.shot.history = false;
-        for page in [1, 2, 6, 7, 5, 0, 3] {
+        manager::Pomodoro::preview(opt.style);
+        for page in [1, 2, 6, 7, 5, 0, 3, 4] {
             gui.tab = page;
             gui.draw(&opt, &paths, &icons, true);
         }
@@ -326,6 +327,7 @@ unsafe fn run() {
     let mut launched: Option<(usize, Instant)> = None;
     let tray_icon = (!smoke).then(|| tray::Tray::new(h));
     let mut memo: Option<memo::Memo> = None;
+    let mut pomodoro = manager::Pomodoro::default();
     let mut audio_panel: Option<manager::VolumePanel> = None;
     let mut audio_scroll = 0i32;
     let mut external = None;
@@ -360,6 +362,7 @@ unsafe fn run() {
         gui.tab = 5;
         gui.draw(&opt, &paths, &icons, true);
         manager::VolumePanel::preview(opt.style);
+        manager::Pomodoro::preview(opt.style);
         gui.tab = 1;
         gui.draw(&opt, &paths, &icons, true);
         for page in [AddMenu::Root, AddMenu::System, AddMenu::Path] {
@@ -423,6 +426,7 @@ unsafe fn run() {
             note.sync_style(opt.style);
         }
         let flags = (opt.widgets, opt.style.theme);
+        let rebuild_widgets = last_flags != Some(flags);
         if last_flags != Some(flags) {
             dock_menu = None;
             right_down = None;
@@ -453,6 +457,14 @@ unsafe fn run() {
                 dirty |= extra.refresh();
             }
         }
+        dirty |= pomodoro.update(
+            h,
+            &msg,
+            &mut extras,
+            rebuild_widgets,
+            opt.style,
+            tray_icon.as_ref(),
+        );
         let enabled = opt.running.enabled && !smoke;
         if enabled != live_on {
             live_on = enabled;
@@ -624,6 +636,7 @@ unsafe fn run() {
             dirty = true;
         }
         if audio_panel.is_some()
+            || pomodoro.opened()
             || dock_menu.is_some()
             || gui.slide.is_some()
             || !opt.hide
@@ -1546,6 +1559,8 @@ unsafe fn run() {
                                 extras[i - app_count].refresh();
                                 leave = Instant::now();
                                 dirty = true;
+                            } else if extras[i - app_count].kind == widgets::Kind::Pomodoro {
+                                pomodoro.toggle(h, landing(i - app_count), popup_work, opt.style);
                             } else if extras[i - app_count].kind == widgets::Kind::Memo {
                                 if let Some(m) = &memo {
                                     m.visible(false);
@@ -1667,7 +1682,10 @@ unsafe fn run() {
             (*i < app_count
                 || matches!(
                     extras[*i - app_count].kind,
-                    widgets::Kind::Capture | widgets::Kind::Volume | widgets::Kind::Memo
+                    widgets::Kind::Capture
+                        | widgets::Kind::Volume
+                        | widgets::Kind::Memo
+                        | widgets::Kind::Pomodoro
                 ))
                 && !dragging
                 && external.is_none()
@@ -2135,6 +2153,7 @@ unsafe fn run() {
     }
     drop(memo);
     drop(dock_menu);
+    drop(pomodoro);
     drop(audio_panel);
     drop(tray_icon);
     drop(reg);
@@ -2529,6 +2548,9 @@ fn topmost_toggle() {
 fn migrate_gallery() {
     let opt: Options =
         serde_json::from_str(r#"{"widgets":[true,false,true],"topmost":true}"#).unwrap();
-    assert_eq!(opt.widgets, [true, false, true, false, false, false, false]);
+    assert_eq!(
+        opt.widgets,
+        [true, false, true, false, false, false, false, false]
+    );
     assert!(opt.topmost);
 }
