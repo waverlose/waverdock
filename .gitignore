@@ -1,0 +1,11 @@
+/target/
+/dev-preview/
+*.exe
+*.zip
+*.lnk
+*.mp4
+/settings.json
+/pins.json
+/素材/* 
+!/素材/海浪笔触 WaverDock 标志.png
+/installer/node_modules/
