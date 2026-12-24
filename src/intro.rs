@@ -268,6 +268,11 @@ impl Demo {
             );
         }
     }
+    pub(super) fn release_buffers(&mut self) {
+        self.backdrop = None;
+        self.scratch = None;
+        self.pointer(None);
+    }
     pub fn reset_cache(&mut self) {
         self.backdrop = None;
     }
@@ -460,8 +465,12 @@ impl Manager {
             .take()
             .filter(|p| p.width() == bg.width() && p.height() == bg.height())
             .unwrap_or_else(|| bg.clone());
-        p.data_mut().copy_from_slice(bg.data());
         let width = p.width() as usize;
+        let px = |n: f32| (n * s).round() as usize;
+        let rect = [px(225.), px(74.), px(731.), px(170.)];
+        // Only these rows are presented; leave the rest of the scratch bitmap alone.
+        let strip = rect[1] * width * 4..rect[3] * width * 4;
+        p.data_mut()[strip.clone()].copy_from_slice(&bg.data()[strip]);
         let mut c = Canvas {
             style: opt.style,
             s,
@@ -476,8 +485,6 @@ impl Manager {
         } else if self.demo.draw(&mut c, opt, paths, icons) {
             SetTimer(self.h, 81, self.demo.delay(), None);
         }
-        let px = |n: f32| (n * s).round() as usize;
-        let rect = [px(225.), px(74.), px(731.), px(170.)];
         if c.labels.is_empty() {
             self.motion.patch_preview(self.layer, &mut c.p, rect);
         } else {

@@ -11,6 +11,7 @@ pub use add_menu::AddMenu;
 mod dock_menu;
 pub use dock_menu::overflow_icon;
 pub use dock_menu::{Choice, DockMenu, Mode, Shelf};
+pub const HIDDEN: u32 = WM_APP + 97;
 pub const DISMISS: u32 = WM_APP + 63;
 pub const OPEN: u32 = WM_APP + 7;
 #[path = "gallery.rs"]
@@ -233,6 +234,9 @@ impl Canvas {
     }
 }
 unsafe extern "system" fn handler(h: HWND, m: u32, a: usize, b: isize) -> isize {
+    if m == WM_SHOWWINDOW && a == 0 {
+        PostMessageW(h, HIDDEN, 0, 0);
+    }
     if m == WM_SHOWWINDOW && a != 0 || m == WM_SIZE && a == SIZE_RESTORED as usize {
         // The Win10 compositor must have presented a visible HWND before
         // it can supply pixels to a host backdrop brush.
@@ -1358,7 +1362,9 @@ impl Manager {
             None => IDC_ARROW,
         };
         SetCursor(LoadCursorW(null_mut(), cursor));
-        let next = hit.filter(|id| self.down.is_none() || self.down == Some(*id));
+        // Signature hover is painted by its own animation, not a button tint.
+        let next =
+            hit.filter(|id| *id != Signature && (self.down.is_none() || self.down == Some(*id)));
         let changed = self.hot != next
             || (self.tab == 4
                 && self.gallery.interactive

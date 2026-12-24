@@ -43,6 +43,62 @@ impl View {
             scale: 1. + 0.035 * lift,
         }
     }
+    // Project nonempty texture tiles to conservative scanline bounds. The
+    // inverse sampler still computes the exact same bilinear weights.
+    fn ink_rows(&self, rows: &mut Vec<(usize, usize)>, s: f32, ratio: f32) {
+        static TILES: std::sync::OnceLock<Vec<[f32; 4]>> = std::sync::OnceLock::new();
+        let tiles = TILES.get_or_init(|| {
+            let p = texture();
+            let w = p.width() as usize;
+            let h = p.height() as usize;
+            let mut tiles = vec![];
+            for y in (0..h).step_by(8) {
+                for x in (0..w).step_by(16) {
+                    let end = (x + 16).min(w);
+                    if (y..(y + 8).min(h)).any(|j| {
+                        p.data()[(j * w + x) * 4..(j * w + end) * 4]
+                            .chunks_exact(4)
+                            .any(|px| px[3] != 0)
+                    }) {
+                        tiles.push([x as f32 - 1., y as f32 - 1., end as f32, (y + 8) as f32]);
+                    }
+                }
+            }
+            tiles
+        });
+        let (sr, cr) = self.roll;
+        let (sy, cy) = self.yaw;
+        let (sp, cp) = self.pitch;
+        rows.clear();
+        rows.resize((312. * s) as usize, (usize::MAX, 0));
+        for &[x0, y0, x1, y1] in tiles {
+            let (mut l, mut r, mut t, mut b) = (f32::MAX, 0f32, f32::MAX, 0f32);
+            for (x, y) in [(x0, y0), (x0, y1), (x1, y0), (x1, y1)] {
+                let u = x / ratio - CX + 26.;
+                let v = y / ratio - CY + 19.;
+                let d = self.scale / (1. - (sy * u - cy * sp * v) / 168.);
+                let a = (cy * u + sy * sp * v) * d;
+                let k = cp * v * d;
+                let xx = (478. + 2.9 * (cr * a - sr * k + self.dx)) * s;
+                let yy = (200. + 2.9 * (sr * a + cr * k + self.dy)) * s;
+                l = l.min(xx);
+                r = r.max(xx);
+                t = t.min(yy);
+                b = b.max(yy);
+            }
+            let top = ((t - 1.) as usize).max((92. * s) as usize);
+            let bottom = ((b + 1.).ceil() as usize).min(rows.len());
+            if top >= bottom {
+                continue;
+            }
+            let left = ((l - 1.) as usize).max((205. * s) as usize);
+            let right = ((r + 1.).ceil() as usize).min((750. * s) as usize);
+            for row in &mut rows[top..bottom] {
+                row.0 = row.0.min(left);
+                row.1 = row.1.max(right);
+            }
+        }
+    }
     // Inverse project the screen onto the rotated logo plane, avoiding
     // holes from forward mapping or seams from two transformed triangles.
     fn uv(&self, x: f32, y: f32) -> (f32, f32) {
@@ -372,6 +428,9 @@ const ART_TIMER: usize = 85;
 pub(super) struct SignatureArt {
     wave: Vec<WaveColumn>,
     invalidated: bool,
+    lit: Vec<u8>,
+    rows: Vec<(usize, usize)>,
+    last_head: Option<f32>,
     base: Vec<u8>,
     pose: Pose,
     goal: Pose,
@@ -394,6 +453,16 @@ fn tint(px: &mut [u8], col: [u32; 3], alpha: f32) {
     px[3] = (a + (px[3] as u32 * (255 - a) + 127) / 255) as u8;
 }
 impl SignatureArt {
+    // Store only the content pane, never the independently animated sidebar.
+    fn snapshot(out: &mut Vec<u8>, data: &[u8], size: SIZE, s: f32) {
+        let left = (204. * s) as usize * 4;
+        let right = (751. * s) as usize * 4;
+        out.clear();
+        for row in data[Self::span(size, s)].chunks_exact(size.cx as usize * 4) {
+            out.extend_from_slice(&row[left..right]);
+        }
+    }
+
     fn span(size: SIZE, s: f32) -> std::ops::Range<usize> {
         let stride = size.cx as usize * 4;
         (85. * s) as usize * stride..(321. * s) as usize * stride
@@ -415,10 +484,23 @@ impl SignatureArt {
         }
         let stride = size.cx as usize;
         let dst = std::slice::from_raw_parts_mut(b.data, stride * size.cy as usize * 4);
-        if self.invalidated || self.wave.is_empty() || old != self.pose {
+        let redraw = self.invalidated || self.wave.is_empty() || old != self.pose;
+        if redraw {
+            let rebuild = self.invalidated || self.wave.is_empty();
             self.invalidated = false;
             self.paint_logo(dst, size, s);
-            self.cache_wave(dst, stride, s);
+            if rebuild {
+                self.cache_wave(dst, stride, s);
+            } else {
+                // The curve geometry is independent of the perspective transform.
+                for col in &mut self.wave {
+                    let mut i = col.first;
+                    for (base, _) in &mut col.samples {
+                        base.copy_from_slice(&dst[i..i + 4]);
+                        i += stride * 4;
+                    }
+                }
+            }
         }
         let ribbon = match self.style.theme {
             Theme::Black => [255, 237, 225],
@@ -427,7 +509,14 @@ impl SignatureArt {
         };
         // A single soft highlight travels along a fixed curve on entry.
         let head = -1.42 + 2.84 * t;
+        let previous = self.last_head.replace(head);
         for col in &self.wave {
+            if !redraw
+                && (col.x - head).abs() > 0.42
+                && previous.is_some_and(|h| (col.x - h).abs() > 0.42)
+            {
+                continue;
+            }
             let d = (col.x - head) / 0.42;
             let light = (1. - d * d).max(0.).powi(3);
             let mut i = col.first;
@@ -471,21 +560,22 @@ impl SignatureArt {
             }
         }
     }
-    fn paint_logo(&self, dst: &mut [u8], size: SIZE, s: f32) {
+    fn paint_logo(&mut self, dst: &mut [u8], size: SIZE, s: f32) {
         let [u, v, lift] = self.pose;
         let view = View::new([u * 0.86, v * 0.82, lift * 1.7]);
         let tex = texture();
         let ratio = tex.width() as f32 / WIDTH;
         let stride = size.cx as usize;
-        let span = Self::span(size, s);
-        // Navigation has its own clock. Never restore its stale highlight.
         let x0 = (204. * s) as usize * 4;
         let x1 = (751. * s) as usize * 4;
-        for (row, raw) in dst[span]
+        let row_len = x1 - x0;
+        let cached = lift == 1. && !self.lit.is_empty();
+        let background = if cached { &self.lit } else { &self.base };
+        for (row, raw) in dst[Self::span(size, s)]
             .chunks_exact_mut(stride * 4)
-            .zip(self.base.chunks_exact(stride * 4))
+            .zip(background.chunks_exact(row_len))
         {
-            row[x0..x1].copy_from_slice(&raw[x0..x1]);
+            row[x0..x1].copy_from_slice(raw);
         }
         let dark = self.style.theme == Theme::Black;
         let purple = self.style.theme == Theme::Purple;
@@ -501,18 +591,32 @@ impl SignatureArt {
         } else {
             [150, 108, 87]
         };
-        for iy in (92. * s) as usize..(312. * s) as usize {
+        // Once lift settles the glow no longer depends on cursor position.
+        if !cached {
+            for iy in (92. * s) as usize..(312. * s) as usize {
+                let y = (iy as f32 + 0.5) / s;
+                let fy = (1. - ((y - 202.) / 110.).powi(2)).max(0.).powi(2);
+                for ix in (205. * s) as usize..(750. * s) as usize {
+                    let x = (ix as f32 + 0.5) / s;
+                    let q = (x - 478.) / 270.;
+                    let glow = fy * (1. - q * q).max(0.).powi(2) * (0.07 + 0.08 * lift);
+                    if glow > 0.002 {
+                        let j = (iy * stride + ix) * 4;
+                        tint(&mut dst[j..j + 4], ribbon, glow);
+                    }
+                }
+            }
+            if lift == 1. {
+                Self::snapshot(&mut self.lit, dst, size, s);
+            }
+        }
+        view.ink_rows(&mut self.rows, s, ratio);
+        for (iy, &(left, right)) in self.rows.iter().enumerate() {
             let y = (iy as f32 + 0.5) / s;
-            let fy = (1. - ((y - 202.) / 110.).powi(2)).max(0.).powi(2);
-            for ix in (205. * s) as usize..(750. * s) as usize {
+            for ix in left..right {
                 let x = (ix as f32 + 0.5) / s;
                 let j = (iy * stride + ix) * 4;
                 let px = &mut dst[j..j + 4];
-                let q = (x - 478.) / 270.;
-                let glow = fy * (1. - q * q).max(0.).powi(2) * (0.07 + 0.08 * lift);
-                if glow > 0.002 {
-                    tint(px, ribbon, glow);
-                }
                 let (tx, ty) = view.uv((x - 478.) / 2.9 + CX, (y - 200.) / 2.9 + CY);
                 let (tx, ty) = (tx * ratio, ty * ratio);
                 if tx < 0.
@@ -536,6 +640,18 @@ impl SignatureArt {
     }
 }
 impl Manager {
+    // The layered window retains its presented pixels. A reopen always
+    // rebuilds the CPU-side bitmap from the current settings.
+    pub unsafe fn release_layers(&mut self) {
+        self.motion.stop(self.h);
+        self.motion.frame = None;
+        self.glide = None;
+        self.signature = Default::default();
+        self.demo.release_buffers();
+        for timer in [ART_TIMER, 81, 79] {
+            KillTimer(self.h, timer);
+        }
+    }
     pub(super) unsafe fn signature_frame(
         &mut self,
         b: &Bitmap,
@@ -554,11 +670,9 @@ impl Manager {
         if art.base.is_empty() && style.effects && !preview {
             art.pulse = Some(Instant::now());
         }
-        art.base.clear();
-        art.base.extend_from_slice(std::slice::from_raw_parts(
-            b.data.add(span.start),
-            span.len(),
-        ));
+        let data = std::slice::from_raw_parts(b.data, span.end);
+        SignatureArt::snapshot(&mut art.base, data, size, s);
+        art.lit.clear();
         art.invalidated = true;
         art.style = style;
         if art.paint(b, size, s) && !preview && !art.running {
@@ -619,7 +733,7 @@ fn about_flow_preserves_sidebar_and_logo() {
         let b = Bitmap::new(size.cx, size.cy);
         std::ptr::write_bytes(b.data, 0, 768 * 554 * 4);
         let mut art = SignatureArt {
-            base: vec![0; SignatureArt::span(size, 1.).len()],
+            base: vec![0; (751 - 204) * 236 * 4],
             ..Default::default()
         };
         let sidebar = (190 * 768 + 50) * 4;
@@ -636,5 +750,39 @@ fn about_flow_preserves_sidebar_and_logo() {
         art.pulse = Some(Instant::now() - std::time::Duration::from_secs(2));
         assert!(!art.paint(&b, size, 1.));
         assert!(before == pixels());
+    }
+}
+
+#[test]
+fn ink_bounds_cover_all_bilinear_samples() {
+    let tex = texture();
+    let ratio = tex.width() as f32 / WIDTH;
+    let w = tex.width() as usize;
+    let mut rows = vec![];
+    for s in [1., 1.25, 1.5, 2.] {
+        for u in [-0.86, 0., 0.86] {
+            for v in [-0.82, 0., 0.82] {
+                let view = View::new([u, v, 1.7]);
+                view.ink_rows(&mut rows, s, ratio);
+                for (iy, &(left, right)) in rows.iter().enumerate().skip((92. * s) as usize) {
+                    for ix in (205. * s) as usize..(750. * s) as usize {
+                        if (left..right).contains(&ix) {
+                            continue;
+                        }
+                        let x = (ix as f32 + 0.5) / s;
+                        let y = (iy as f32 + 0.5) / s;
+                        let (a, b) = view.uv((x - 478.) / 2.9 + CX, (y - 200.) / 2.9 + CY);
+                        let (a, b) = (a * ratio, b * ratio);
+                        if a < 0. || b < 0. || a >= w as f32 - 1. || b >= tex.height() as f32 - 1. {
+                            continue;
+                        }
+                        let i = b as usize * w + a as usize;
+                        for j in [i, i + 1, i + w, i + w + 1] {
+                            assert_eq!(tex.data()[j * 4 + 3], 0);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

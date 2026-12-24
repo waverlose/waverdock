@@ -483,7 +483,9 @@ unsafe fn run() {
             }
         }
         if gui_dirty {
-            gui.draw(&opt, &paths, &icons, false);
+            if IsWindowVisible(gui.h) != 0 {
+                gui.draw(&opt, &paths, &icons, false);
+            }
             gui_dirty = false;
         }
         let app_count = paths.len() + live.icons.len();
@@ -859,6 +861,11 @@ unsafe fn run() {
             continue;
         }
         if msg.hwnd == gui.h {
+            if msg.message == manager::HIDDEN && IsWindowVisible(gui.h) == 0 {
+                gui.release_layers();
+                msg = zeroed();
+                continue;
+            }
             if msg.message == history::READY {
                 gui.history.poll();
                 gui_dirty |= gui.tab == 3 && opt.shot.history;
@@ -955,16 +962,17 @@ unsafe fn run() {
                         SetCapture(gui.h);
                         if matches!(id, Action::Tab(_)) && !gui_dirty && gui.menu.is_none() {
                             gui.press_tab(opt.style, mx < 200);
-                        } else {
+                        } else if id != Action::Signature {
                             gui_dirty = true;
                         }
                         event = WM_NULL;
                     }
                 }
             } else if event == WM_LBUTTONUP && gui.down.is_some() {
+                let painted = gui.down != Some(Action::Signature);
                 let clicked = gui.release_button(gui.hit(mx, my));
                 ReleaseCapture();
-                gui_dirty = true;
+                gui_dirty |= painted;
                 event = if clicked { WM_LBUTTONDOWN } else { WM_NULL };
             }
             match event {
@@ -1274,7 +1282,7 @@ unsafe fn run() {
                                 }
                             }
                         }
-                        gui_dirty = true;
+                        gui_dirty |= action != Signature;
                     } else if my < 70 || mx < 198 {
                         ReleaseCapture();
                         SendMessageW(
