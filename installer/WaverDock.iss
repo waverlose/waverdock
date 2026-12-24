@@ -25,6 +25,8 @@ AppMutex=WaverDock.TestOnly
 CreateUninstallRegKey=no
 UsePreviousAppDir=no
 #else
+Uninstallable=not PortableUpdate
+CreateUninstallRegKey=not PortableUpdate
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
 #endif
@@ -41,13 +43,14 @@ Source: "..\WaverDock.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 #ifndef TestBuild
-Name: "{userprograms}\WaverDock"; Filename: "{app}\WaverDock.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\WaverDock"; Filename: "{app}\WaverDock.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\WaverDock"; Filename: "{app}\WaverDock.exe"; WorkingDir: "{app}"; Check: not PortableUpdate
+Name: "{userdesktop}\WaverDock"; Filename: "{app}\WaverDock.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not PortableUpdate
 #else
 Name: "{app}\WaverDock"; Filename: "{app}\WaverDock.exe"; WorkingDir: "{app}"
 #endif
 
 [Run]
+Filename: "{app}\WaverDock.exe"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent; Check: RestartAfterUpdate
 Filename: "{app}\WaverDock.exe"; WorkingDir: "{app}"; Description: "启动 WaverDock"; Flags: nowait postinstall skipifsilent; Check: DockStopped
 
 [Messages]
@@ -114,6 +117,21 @@ UninstallDisplayNameMarkCurrentUser=当前用户
 function DockStopped: Boolean;
 begin
   Result := FindWindowByClassName('DriftDock.v01') = 0;
+end;
+
+function OnlineUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:WDUPDATE|0}') = '1');
+end;
+
+function PortableUpdate: Boolean;
+begin
+  Result := OnlineUpdate and (ExpandConstant('{param:WDPORTABLE|0}') = '1');
+end;
+
+function RestartAfterUpdate: Boolean;
+begin
+  Result := OnlineUpdate and DockStopped;
 end;
 
 function WindowProcess(Wnd: HWND; var Pid: Cardinal): Cardinal;

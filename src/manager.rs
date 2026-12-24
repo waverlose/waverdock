@@ -255,6 +255,7 @@ unsafe extern "system" fn handler(h: HWND, m: u32, a: usize, b: isize) -> isize 
     DefWindowProcW(h, m, a, b)
 }
 pub struct Manager {
+    pub updater: update::Updater,
     pub demo: intro::Demo,
     pub menu: Option<AddMenu>,
     pub gallery: gallery::Gallery,
@@ -319,6 +320,7 @@ impl Manager {
         );
 
         Self {
+            updater: Default::default(),
             glass: None,
             layer: h,
             direct_only: false,
@@ -621,7 +623,8 @@ impl Manager {
                 }
             } else {
                 c.text(229, 195, 200, 13, SUB, true, "图标交互");
-                c.group(213, 132);
+                let reflect = opt.look.reflection;
+                c.group(213, if reflect { 156 } else { 132 });
                 for (row, (lt, li, lv, rt, ri, rv)) in [
                     ("悬停放大", 2, !opt.still, "图标倾斜", 16, opt.look.tilt),
                     (
@@ -644,9 +647,10 @@ impl Manager {
                 .into_iter()
                 .enumerate()
                 {
-                    let y = 235 + row as i32 * 44;
+                    let gap = if reflect { 39 } else { 44 };
+                    let y = 213 + gap / 2 + row as i32 * gap;
                     if row > 0 {
-                        c.rule(y - 22);
+                        c.rule(y - gap / 2);
                     }
                     for (l, r, t, i, v) in [(241, 425, lt, li, lv), (496, 682, rt, ri, rv)] {
                         if matches!(i, 2 | 16 | 17 | 27) && !opt.style.effects {
@@ -656,13 +660,19 @@ impl Manager {
                         }
                     }
                 }
-                c.text(229, 371, 200, 13, SUB, true, "位置与窗口");
-                c.group(389, 132);
-                c.toggle(411, 18, "位置吸附", opt.look.snap);
-                c.rule(433);
-                c.toggle(455, 1, "自动隐藏", opt.hide);
-                c.rule(477);
-                c.toggle(499, 5, "始终置顶", opt.topmost);
+                if reflect {
+                    c.rule(330);
+                    c.slider(349, 8, opt, self.edit.as_ref());
+                }
+                let gap = if reflect { 38 } else { 44 };
+                let top = 521 - 3 * gap;
+                c.text(229, top - 18, 200, 13, SUB, true, "位置与窗口");
+                c.group(top, 3 * gap);
+                c.toggle(top + gap / 2, 18, "位置吸附", opt.look.snap);
+                c.rule(top + gap);
+                c.toggle(top + gap + gap / 2, 1, "自动隐藏", opt.hide);
+                c.rule(top + gap * 2);
+                c.toggle(top + gap * 2 + gap / 2, 5, "始终置顶", opt.topmost);
             }
         } else if self.tab == 4 {
             let delay = self.gallery.draw(&mut c, opt, preview);
@@ -729,7 +739,7 @@ impl Manager {
             c.language();
             c.settings(opt, self.startup, self.edit.as_ref());
         } else if self.tab == 6 || self.tab == 7 {
-            c.info(self.tab == 7, opt, icons);
+            c.info(self.tab == 7, opt, icons, &self.updater);
             if self.tab == 7 {
                 self.demo.reset_cache();
                 self.demo.guide_draw(&mut c, opt, icons);
@@ -1014,8 +1024,8 @@ impl Manager {
         self.zones = c.zones;
     }
 }
-pub const MIN: [i32; 8] = [60, 0, 0, 0, 0, 105, 6, 0];
-pub const MAX: [i32; 8] = [180, 100, 100, 100, 60, 175, 36, 31];
+pub const MIN: [i32; 9] = [60, 0, 0, 0, 0, 105, 6, 0, 0];
+pub const MAX: [i32; 9] = [180, 100, 100, 100, 60, 175, 36, 31, 100];
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Layout {
     #[serde(default)]
@@ -1258,6 +1268,16 @@ mod tests {
             ] {
                 assert!(g.hit(x, y) == Some(Toggle(i)));
             }
+            let mut reflect = Options::default();
+            reflect.look.reflection = true;
+            g.draw(&reflect, &paths, &icons, false);
+            assert!(g.hit(450, 349) == Some(Slide(8)));
+            assert!(g.hit(680, 349) == Some(Number(8)));
+            g.begin_number(8, &reflect);
+            for k in [55, 53, 13] {
+                g.number_key(k, &mut reflect);
+            }
+            assert_eq!(reflect.look.reflection_level, 75);
             g.tab = 1;
             g.draw(&Options::default(), &paths, &icons, false);
             assert!(g.hit(690, 45) == Some(Add));
@@ -1773,29 +1793,19 @@ impl Canvas {
     }
 }
 
-pub(crate) const NOTE_PAPER: RGB = [252, 252, 253, 255];
+#[path = "note_ui.rs"]
+mod note_ui;
 pub(crate) fn note_colors(theme: Theme) -> [u32; 2] {
     [[246, 246, 248, 255], INK].map(|c| {
         let [r, g, b, _] = theme.palette(c);
         u32::from_le_bytes([r, g, b, 0])
     })
 }
-pub(crate) unsafe fn note_frame(style: Style, size: SIZE, s: f32) -> Bitmap {
-    let (w, h) = (crate::memo::WIDTH, crate::memo::HEIGHT);
-    let mut c = Canvas {
-        style,
-        hot: None,
-        down: None,
-        p: Pixmap::new(size.cx as _, size.cy as _).unwrap(),
-        s,
-        labels: vec![],
-        zones: vec![],
-    };
-    c.rect(0, 0, w, h, FRAME_RADIUS, [169, 169, 175, 255]);
-    c.rect(1, 1, w - 2, h - 2, FRAME_RADIUS - 1, [246, 246, 248, 255]);
-    c.apply_glass();
-    c.text(20, 26, 126, 17, INK, true, "备忘录");
-    c.rect(w - 68, 14, 52, 24, 7, NOTE_PAPER);
-    c.text(w - 55, 26, 36, 13, INK, false, "完成");
-    c.finish()
+pub(crate) unsafe fn note_frame(
+    style: Style,
+    size: SIZE,
+    s: f32,
+    view: &crate::memo::View,
+) -> (Bitmap, Vec<crate::memo::Zone>) {
+    note_ui::render(style, size, s, view)
 }

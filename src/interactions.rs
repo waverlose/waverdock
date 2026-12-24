@@ -10,6 +10,7 @@ impl Options {
             5 => self.look.peak as i32,
             6 => self.look.gap,
             7 => self.radius(),
+            8 => self.look.reflection_level,
             _ => unreachable!(),
         }
         .clamp(MIN[i], MAX[i])
@@ -28,6 +29,7 @@ impl Options {
             }
             5 => self.look.peak = v as u32,
             6 => self.look.gap = v,
+            8 => self.look.reflection_level = v,
             7 => {
                 self.backdrop = true;
                 self.look.radius = Some(v);

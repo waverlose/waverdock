@@ -6,6 +6,7 @@ pub struct Look {
     pub gap: i32,
     pub radius: Option<i32>,
     pub reflection: bool,
+    pub reflection_level: i32,
     pub bounce: bool,
     pub shape: Shape,
     pub tilt: bool,
@@ -21,6 +22,7 @@ impl Default for Look {
             gap: 19,
             radius: None,
             reflection: false,
+            reflection_level: 52,
             bounce: true,
             tilt: true,
             magnetic: true,
@@ -228,7 +230,20 @@ pub fn bounce(t: f32) -> f32 {
     };
     4. * h * phase * (1. - phase)
 }
-pub fn reflect(icon: &AppIcon, dst: &mut Pixmap, left: f32, base: f32, side: f32, height: f32) {
+pub fn reflect(
+    icon: &AppIcon,
+    dst: &mut Pixmap,
+    left: f32,
+    base: f32,
+    side: f32,
+    height: f32,
+    level: i32,
+) {
+    let intensity = level.clamp(0, 100) as f32 / 100.;
+    if intensity == 0. {
+        return;
+    }
+    let height = height * (0.48 + intensity);
     let n = side.round().max(1.) as u32;
     let rows = height.round().max(1.) as u32;
     let mut image = Pixmap::new(n, n).unwrap();
@@ -239,7 +254,7 @@ pub fn reflect(icon: &AppIcon, dst: &mut Pixmap, left: f32, base: f32, side: f32
         let source = n - 1 - (t * n as f32 * 0.75) as u32;
         let k = (source * n * 4) as usize;
         let off = (y * n * 4) as usize;
-        let alpha = (1. - t).powi(2) * 0.52;
+        let alpha = (1. - t).powi(2) * intensity;
         for (out, input) in strip.data_mut()[off..off + n as usize * 4]
             .iter_mut()
             .zip(&image.data()[k..])
@@ -276,9 +291,19 @@ fn reflection_fades() {
     tex.fill(tiny_skia::Color::WHITE);
     let icon = AppIcon::new(tex);
     let mut dst = Pixmap::new(48, 24).unwrap();
-    reflect(&icon, &mut dst, 0., 0., 48., 18.);
+    reflect(&icon, &mut dst, 0., 0., 48., 18., 52);
     assert!(dst.pixel(20, 0).unwrap().alpha() > dst.pixel(20, 9).unwrap().alpha());
     assert_eq!(dst.pixel(20, 19).unwrap().alpha(), 0);
+    let mut strong = Pixmap::new(48, 32).unwrap();
+    reflect(&icon, &mut strong, 0., 0., 48., 18., 100);
+    assert!(strong.pixel(20, 0).unwrap().alpha() > dst.pixel(20, 0).unwrap().alpha());
+    assert!(strong.pixel(20, 19).unwrap().alpha() > 0);
+    assert_eq!(
+        serde_json::from_str::<Look>(r#"{"reflection":true}"#)
+            .unwrap()
+            .reflection_level,
+        52
+    );
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -359,7 +384,13 @@ pub fn side_reflect(
     side: f32,
     edge: Edge,
     length: f32,
+    level: i32,
 ) {
+    let intensity = level.clamp(0, 100) as f32 / 100.;
+    if intensity == 0. {
+        return;
+    }
+    let length = length * (0.48 + intensity);
     let n = side.round().max(1.) as u32;
     let cols = length.round().max(1.) as u32;
     let mut img = Pixmap::new(n, n).unwrap();
@@ -371,7 +402,7 @@ pub fn side_reflect(
         let k = (t * n as f32 * 0.75) as u32;
         let src = if left { k } else { n - 1 - k };
         let dx = if left { cols - 1 - j } else { j };
-        let alpha = (1. - t).powi(2) * 0.52;
+        let alpha = (1. - t).powi(2) * intensity;
         for i in 0..n {
             let from = ((i * n + src) * 4) as usize;
             let to = ((i * cols + dx) * 4) as usize;

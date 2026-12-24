@@ -60,7 +60,13 @@ impl Canvas {
     pub(super) fn language(&mut self) {
         self.pill(540, 42, 103, pick("English", "简体中文"), Language, false);
     }
-    pub(super) fn info(&mut self, guide: bool, opt: &Options, icons: &[AppIcon]) {
+    pub(super) fn info(
+        &mut self,
+        guide: bool,
+        opt: &Options,
+        icons: &[AppIcon],
+        updater: &update::Updater,
+    ) {
         self.language();
         if guide {
             self.pill(654, 42, 78, pick("跳过", "Skip"), Start(false), false);
@@ -170,14 +176,11 @@ impl Canvas {
                 false,
                 pick("由 waverlose 开发", "Developed by waverlose"),
             );
-            self.pill(
-                328,
-                465,
-                145,
-                pick("本地更新", "Local update"),
-                Update,
-                false,
-            );
+            let (label, status) = updater.text();
+            if !status.is_empty() {
+                self.centered(222, 420, 512, 13, SUB, false, &status);
+            }
+            self.pill(328, 465, 145, label, Update, updater.ready());
             self.pill(483, 465, 145, pick("使用引导", "View guide"), Guide, false);
         }
     }
@@ -264,7 +267,15 @@ impl Demo {
             let left = x - size / 2. + pose.pull;
             let top = y - size / 2. + pose.rise;
             if opt.look.reflection && !side {
-                dock::reflect(img, &mut c.p, left * c.s, 146. * c.s, size * c.s, 12. * c.s);
+                dock::reflect(
+                    img,
+                    &mut c.p,
+                    left * c.s,
+                    146. * c.s,
+                    size * c.s,
+                    12. * c.s,
+                    opt.look.reflection_level,
+                );
             }
             dock::paint(
                 img,
@@ -412,7 +423,15 @@ impl Demo {
             };
             let left = x + pose.pull - size / 2.;
             if opt.look.reflection && shrink < 0.2 {
-                dock::reflect(img, &mut c.p, left * s, (y + 20.) * s, size * s, 12. * s);
+                dock::reflect(
+                    img,
+                    &mut c.p,
+                    left * s,
+                    (y + 20.) * s,
+                    size * s,
+                    12. * s,
+                    opt.look.reflection_level,
+                );
             }
             dock::paint(
                 img,

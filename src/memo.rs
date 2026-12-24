@@ -1,4 +1,9 @@
 use super::*;
+#[path = "notebook.rs"]
+mod notebook;
+use crate::lang::pick;
+use notebook::{Book, Task};
+pub(crate) use notebook::{Hit, View, Zone};
 use std::{fs, io, path::Path};
 use windows_sys::Win32::UI::{
     Controls::{EM_GETMODIFY, EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETMODIFY, EM_SETSEL},
@@ -41,7 +46,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
                 ClientToScreen(h, &mut pt);
             }
             let mut rect = RECT::default();
-            if GetWindowRect(edit, &mut rect) != 0 && PtInRect(&rect, pt) != 0 {
+            if IsWindowVisible(edit) != 0
+                && GetWindowRect(edit, &mut rect) != 0
+                && PtInRect(&rect, pt) != 0
+            {
                 if m == WM_SETCURSOR {
                     SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
                     return 1;
@@ -79,11 +87,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             0
         }
         WM_LBUTTONDOWN => {
-            let x = b as i16 as i32;
             let y = (b >> 16) as i16 as i32;
-            if y < px(48) && x >= px(WIDTH - 68) {
-                ShowWindow(h, SW_HIDE);
-            } else if y < px(48) {
+            if y < px(48) && GetWindowLongW(h, GWL_STYLE) as u32 & WS_CHILD == 0 {
                 ReleaseCapture();
                 SendMessageW(
                     h,
@@ -110,6 +115,16 @@ pub struct Memo {
     edit: HWND,
     font: HFONT,
     file: PathBuf,
+    book: Book,
+    style: Style,
+    s: f32,
+    list: bool,
+    offset: usize,
+    editing: Option<usize>,
+    hot: Option<Hit>,
+    zones: Vec<Zone>,
+    resizing: Option<(i32, i32, i32, i32)>,
+    dirty: bool,
 }
 impl Memo {
     pub unsafe fn open(
@@ -128,17 +143,18 @@ impl Memo {
         Self::create(owner, anchor, work, style, source, dir.join("memo.txt"))
     }
     unsafe fn create(
-        owner: HWND,
+        _owner: HWND,
         anchor: POINT,
         work: RECT,
         style: Style,
         source: Option<&Frost>,
         file: PathBuf,
     ) -> io::Result<Self> {
-        let text = match fs::read_to_string(&file) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
+        let mut book = Book::load(&file)?;
+        let text = if book.note().checklist {
+            book.note().draft.clone()
+        } else {
+            book.note().body.clone()
         };
         let mut wc: WNDCLASSW = zeroed();
         wc.style = CS_DBLCLKS;
@@ -150,7 +166,15 @@ impl Memo {
         RegisterClassW(&wc);
         let s = GetDpiForSystem() as f32 / 96.;
         let px = |v: i32| (v as f32 * s).round() as i32;
-        let (width, height) = (px(WIDTH), px(HEIGHT));
+        book.width = book.width.clamp(
+            WIDTH,
+            (((work.right - work.left) as f32 / s) as i32).max(WIDTH),
+        );
+        book.height = book.height.clamp(
+            HEIGHT,
+            (((work.bottom - work.top) as f32 / s) as i32).max(HEIGHT),
+        );
+        let (width, height) = (px(book.width), px(book.height));
         let x = (anchor.x - width / 2).clamp(work.left, work.left.max(work.right - width));
         let above = anchor.y - height - px(46);
         let y = if above >= work.top {
@@ -160,7 +184,9 @@ impl Memo {
         }
         .clamp(work.top, work.top.max(work.bottom - height));
         let h = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW
+                | (if book.top { WS_EX_TOPMOST } else { 0 })
+                | WS_EX_NOREDIRECTIONBITMAP,
             host.as_ptr(),
             w("WaverDock · 备忘录").as_ptr(),
             WS_POPUP | WS_CLIPCHILDREN,
@@ -168,7 +194,7 @@ impl Memo {
             y,
             width,
             height,
-            owner,
+            null_mut(),
             null_mut(),
             wc.hInstance,
             null(),
@@ -271,7 +297,18 @@ impl Memo {
             edit,
             font,
             file,
+            book,
+            style,
+            s,
+            list: false,
+            offset: 0,
+            editing: None,
+            hot: None,
+            zones: vec![],
+            resizing: None,
+            dirty: false,
         };
+        result.layout();
         result.sync_style(style);
         SendMessageW(edit, WM_SETFONT, font as usize, 0);
         SendMessageW(edit, EM_SETLIMITTEXT, 1_000_000, 0);
@@ -296,6 +333,7 @@ impl Memo {
         self.sync_style(style);
     }
     pub unsafe fn sync_style(&mut self, style: Style) {
+        self.style = style;
         let key = (style.theme, style.frost, style.opacity());
         if self.applied == Some(key) {
             return;
@@ -329,13 +367,18 @@ impl Memo {
                 Theme::Purple => 2,
             },
         );
+        self.paint(style);
+        self.applied = Some(key);
+    }
+    unsafe fn paint(&mut self, style: Style) {
         let mut r = RECT::default();
         GetClientRect(self.h, &mut r);
         let size = SIZE {
             cx: r.right,
             cy: r.bottom,
         };
-        let bitmap = manager::note_frame(style, size, r.right as f32 / WIDTH as f32);
+        let (bitmap, zones) = manager::note_frame(style, size, self.s, &self.view());
+        self.zones = zones;
         SetLayeredWindowAttributes(
             GetParent(self.edit),
             manager::note_colors(style.theme)[0],
@@ -372,12 +415,11 @@ impl Memo {
             SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
         );
         InvalidateRect(self.edit, null(), 1);
-        self.applied = Some(key);
     }
     pub unsafe fn visible(&self, on: bool) {
         ShowWindow(self.h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
     }
-    pub unsafe fn can_close(&self) -> bool {
+    pub unsafe fn can_close(&mut self) -> bool {
         if self.save().is_ok() {
             return true;
         }
@@ -388,22 +430,371 @@ impl Memo {
     pub unsafe fn hidden(&self) -> bool {
         IsWindowVisible(self.h) == 0
     }
-    unsafe fn save(&self) -> io::Result<()> {
-        KillTimer(self.h, SAVE);
-        if SendMessageW(self.edit, EM_GETMODIFY, 0, 0) == 0 {
-            return Ok(());
+    fn view(&self) -> View<'_> {
+        View {
+            book: &self.book,
+            list: self.list,
+            editing: self.editing,
+            offset: self.offset,
+            hot: self.hot,
         }
-        let len = GetWindowTextLengthW(self.edit);
-        let mut buf = vec![0u16; len as usize + 1];
-        let n = GetWindowTextW(self.edit, buf.as_mut_ptr(), len + 1);
-        if n == 0 && len != 0 {
-            return Err(io::Error::other("读取失败"));
+    }
+    unsafe fn redraw(&mut self) {
+        self.offset = self.offset.min(self.view().max_scroll());
+        self.paint(self.style);
+    }
+    unsafe fn layout(&self) {
+        let card = GetParent(self.edit);
+        if self.list {
+            ShowWindow(card, SW_HIDE);
+            return;
         }
-        write_note(&self.file, &String::from_utf16_lossy(&buf[..n as usize]))?;
+        let (w, h) = (self.book.width, self.book.height);
+        let (y, width, height) = if self.book.note().checklist {
+            (h - 85, w - 106, 26)
+        } else {
+            (60, w - 40, h - 118)
+        };
+        let px = |v: i32| (v as f32 * self.s).round() as i32;
+        SetWindowPos(
+            card,
+            HWND_TOP,
+            px(20),
+            px(y),
+            px(width),
+            px(height),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        SetWindowPos(
+            self.edit,
+            null_mut(),
+            0,
+            0,
+            px(width),
+            px(height),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    unsafe fn load_editor(&mut self) {
+        self.layout();
+        if self.list {
+            SetFocus(self.h);
+            return;
+        }
+        let note = self.book.note();
+        let text = if note.checklist {
+            self.editing
+                .map_or(note.draft.as_str(), |i| note.tasks[i].text.as_str())
+        } else {
+            &note.body
+        };
+        if SetWindowTextW(self.edit, w(text).as_ptr()) == 0 {
+            alert("无法载入内容");
+            return;
+        }
         SendMessageW(self.edit, EM_SETMODIFY, 0, 0);
+        let end = GetWindowTextLengthW(self.edit);
+        SendMessageW(self.edit, EM_SETSEL, end as usize, end as isize);
+        SetFocus(self.edit);
+        SendMessageW(self.edit, EM_SCROLLCARET, 0, 0);
+    }
+    unsafe fn save(&mut self) -> io::Result<()> {
+        KillTimer(self.h, SAVE);
+        if !self.list && SendMessageW(self.edit, EM_GETMODIFY, 0, 0) != 0 {
+            let len = GetWindowTextLengthW(self.edit);
+            let mut buf = vec![0u16; len as usize + 1];
+            let n = GetWindowTextW(self.edit, buf.as_mut_ptr(), len + 1);
+            if n != len {
+                return Err(io::Error::other("读取失败"));
+            }
+            let value = String::from_utf16_lossy(&buf[..n as usize]);
+            let note = self.book.active();
+            if !note.checklist {
+                note.body = value;
+            } else if let Some(i) = self.editing {
+                note.tasks[i].text = value;
+            } else {
+                note.draft = value;
+            }
+            self.dirty = true;
+        }
+        if self.dirty {
+            self.book.store(&self.file)?;
+            self.dirty = false;
+            SendMessageW(self.edit, EM_SETMODIFY, 0, 0);
+        }
         Ok(())
     }
-    pub unsafe fn event(&self, msg: &MSG) -> bool {
+    unsafe fn action(&mut self, id: Hit) {
+        use Hit::*;
+        if !self.can_close() {
+            return;
+        }
+        let mut reload = true;
+        match id {
+            Close => {
+                self.visible(false);
+                return;
+            }
+            Resize => return,
+            Top => {
+                let pin = !self.book.top;
+                if SetWindowPos(
+                    self.h,
+                    if pin { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                ) == 0
+                {
+                    return;
+                }
+                self.book.top = pin;
+                reload = false;
+            }
+            List => {
+                self.list = !self.list;
+                self.offset = 0;
+                self.editing = None;
+            }
+            New => {
+                self.book.insert();
+                self.list = false;
+                self.offset = 0;
+                self.editing = None;
+            }
+            Open(i) => {
+                self.book.current = i;
+                self.list = false;
+                self.offset = 0;
+                self.editing = None;
+            }
+            Pin(i) => {
+                self.book.notes[i].pinned = !self.book.notes[i].pinned;
+                self.offset = 0;
+            }
+            Delete(i) | Remove(i) => {
+                let prompt = if matches!(id, Delete(_)) {
+                    pick(
+                        "删除这篇笔记和它的清单？",
+                        "Delete this note and its tasks?",
+                    )
+                } else {
+                    pick("删除这条待办？", "Delete this task?")
+                };
+                if MessageBoxW(
+                    self.h,
+                    w(prompt).as_ptr(),
+                    w("WaverDock").as_ptr(),
+                    MB_YESNO | MB_DEFBUTTON2,
+                ) != IDYES
+                {
+                    return;
+                }
+                if matches!(id, Delete(_)) {
+                    self.book.delete(i);
+                } else {
+                    self.book.active().tasks.remove(i);
+                    self.editing = None;
+                }
+            }
+            Body | Tasks => {
+                self.book.active().checklist = id == Tasks;
+                self.offset = 0;
+                self.editing = None;
+            }
+            Check(i) => {
+                let task = &mut self.book.active().tasks[i];
+                task.done = !task.done;
+                reload = false;
+            }
+            Edit(i) => {
+                self.editing = Some(i);
+            }
+            Submit => {
+                if self.editing.take().is_none() {
+                    let note = self.book.active();
+                    if note.draft.trim().is_empty() {
+                        SetFocus(self.edit);
+                        return;
+                    }
+                    let draft = std::mem::take(&mut note.draft);
+                    note.tasks
+                        .extend(
+                            draft
+                                .lines()
+                                .map(str::trim)
+                                .filter(|t| !t.is_empty())
+                                .map(|t| Task {
+                                    text: t.to_owned(),
+                                    done: false,
+                                }),
+                        );
+                    self.offset = self.view().max_scroll();
+                }
+            }
+        }
+        self.hot = None;
+        if reload {
+            self.load_editor();
+        }
+        self.dirty = true;
+        self.can_close();
+        self.redraw();
+    }
+    unsafe fn resize(&mut self, width: i32, height: i32) {
+        let (width, height) = (width.clamp(WIDTH, 1600), height.clamp(HEIGHT, 1200));
+        if (self.book.width, self.book.height) == (width, height) {
+            return;
+        }
+        let px = |v: i32| (v as f32 * self.s).round() as i32;
+        if SetWindowPos(
+            self.h,
+            null_mut(),
+            0,
+            0,
+            px(width),
+            px(height),
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) == 0
+        {
+            return;
+        }
+        self.book.width = width;
+        self.book.height = height;
+        let region = CreateRoundRectRgn(0, 0, px(width) + 1, px(height) + 1, px(30), px(30));
+        if SetWindowRgn(self.h, region, 1) == 0 {
+            DeleteObject(region);
+        }
+        self.layout();
+        self.applied = None;
+        self.sync_style(self.style);
+        self.dirty = true;
+        SetTimer(self.h, SAVE, 350, None);
+    }
+    unsafe fn handle_ui(&mut self, msg: &MSG) -> bool {
+        if msg.hwnd != self.h && msg.hwnd != self.edit && msg.hwnd != GetParent(self.edit) {
+            return false;
+        }
+        if msg.message == WM_KEYDOWN {
+            if GetKeyState(17) < 0 {
+                match msg.wParam {
+                    78 => {
+                        self.action(Hit::New);
+                        return true;
+                    }
+                    76 => {
+                        self.action(Hit::List);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if msg.wParam == 27 && self.editing.is_some() {
+                self.action(Hit::Submit);
+                return true;
+            }
+            if msg.wParam == 27 && self.list {
+                self.action(Hit::List);
+                return true;
+            }
+            if msg.wParam == 13 && !self.list && self.book.note().checklist {
+                self.action(Hit::Submit);
+                return true;
+            }
+        }
+        if msg.message == WM_MOUSEWHEEL && (self.list || self.book.note().checklist) {
+            let old = self.offset;
+            let steps = (msg.wParam >> 16) as i16;
+            self.offset = if steps > 0 {
+                old.saturating_sub(2)
+            } else {
+                (old + 2).min(self.view().max_scroll())
+            };
+            if old != self.offset {
+                self.hot = None;
+                self.redraw();
+            }
+            return true;
+        }
+        if msg.hwnd != self.h {
+            return false;
+        }
+        if msg.message == 0x02a3 && self.hot.take().is_some() {
+            self.redraw();
+            return true;
+        }
+        if !matches!(msg.message, WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP) {
+            return false;
+        }
+        let x = (msg.lParam as i16 as f32 / self.s).round() as i32;
+        let y = ((msg.lParam >> 16) as i16 as f32 / self.s).round() as i32;
+        if let Some((sx, sy, w, h)) = self.resizing {
+            if GetCapture() != self.h {
+                self.resizing = None;
+            } else {
+                self.resize(w + x - sx, h + y - sy);
+                if msg.message == WM_LBUTTONUP {
+                    self.resizing = None;
+                    ReleaseCapture();
+                }
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZENWSE));
+                return true;
+            }
+        }
+        let hit = self
+            .zones
+            .iter()
+            .rev()
+            .find(|&&(l, t, w, h, _)| x >= l && x < l + w && y >= t && y < t + h)
+            .map(|z| z.4);
+        if msg.message == WM_MOUSEMOVE {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+            };
+            if hit != self.hot {
+                self.hot = hit;
+                self.redraw();
+                let mut args = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: self.h,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut args);
+            }
+            if let Some(id) = hit {
+                SetCursor(LoadCursorW(
+                    null_mut(),
+                    if id == Hit::Resize {
+                        IDC_SIZENWSE
+                    } else {
+                        IDC_HAND
+                    },
+                ));
+                return true;
+            }
+        }
+        if msg.message == WM_LBUTTONDOWN {
+            if let Some(id) = hit {
+                if id == Hit::Resize {
+                    self.resizing = Some((x, y, self.book.width, self.book.height));
+                    SetCapture(self.h);
+                } else {
+                    self.action(id);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    pub unsafe fn event(&mut self, msg: &MSG) -> bool {
+        if self.handle_ui(msg) {
+            return true;
+        }
         if msg.hwnd == self.h && msg.message == WM_TIMER && msg.wParam == 78 {
             KillTimer(self.h, 78);
             if self.applied.is_some_and(|k| k.1) && !self.hidden() {
@@ -541,11 +932,14 @@ fn memo_editor_reopens() {
                     cy: HEIGHT,
                 },
                 1.,
-            );
+                &note.view(),
+            )
+            .0;
             let alpha_at = |x: usize, y: usize| *b.data.add((y * WIDTH as usize + x) * 4 + 3);
-            assert_eq!(alpha_at(172, 25), if style.frost { 102 } else { 255 });
-            assert_eq!(alpha_at(172, 80), alpha_at(172, 25));
-            assert!((20..82).any(|x| alpha_at(x, 26) == 255));
+            assert_eq!(alpha_at(141, 25), if style.frost { 102 } else { 255 });
+            assert_eq!(alpha_at(141, 80), alpha_at(141, 25));
+            // Label glyphs are antialiased. Inspect the title band, not one scanline.
+            assert!((16..35).any(|y| (20..112).any(|x| alpha_at(x, y) > 220)));
             assert_ne!(SendMessageW(note.edit, EM_GETMODIFY, 0, 0), 0);
         }
         assert!(note.can_close());
@@ -554,8 +948,46 @@ fn memo_editor_reopens() {
         let mut buf = [0u16; 100];
         let count = GetWindowTextW(reopened.edit, buf.as_mut_ptr(), 100);
         assert_eq!(String::from_utf16_lossy(&buf[..count as usize]), sample);
+        let mut reopened = reopened;
+        reopened.action(Hit::List);
+        reopened.action(Hit::Pin(0));
+        reopened.action(Hit::New);
+        reopened.action(Hit::Tasks);
+        SendMessageW(
+            reopened.edit,
+            windows_sys::Win32::UI::Controls::EM_REPLACESEL,
+            1,
+            w("整理应用文件夹\r\n测试截图快捷键\r\n准备更新说明").as_ptr() as isize,
+        );
+        reopened.action(Hit::Submit);
+        reopened.action(Hit::Check(0));
+        assert_eq!(reopened.book.note().progress(), "1/3");
+        reopened.action(Hit::Top);
+        reopened.resize(432, 344);
+        assert!(!reopened.book.top);
+        assert_eq!(reopened.book.order(), vec![1, 0]);
+        if let Some(root) = std::env::var_os("WAVER_NOTE_PREVIEW") {
+            for list in [false, true] {
+                reopened.list = list;
+                let size = SIZE { cx: 432, cy: 344 };
+                let b = manager::note_frame(reopened.style, size, 1., &reopened.view()).0;
+                let mut p = Pixmap::new(432, 344).unwrap();
+                copy_nonoverlapping(b.data, p.data_mut().as_mut_ptr(), 432 * 344 * 4);
+                for px in p.data_mut().chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                }
+                p.save_png(PathBuf::from(&root).join(if list { "notes.png" } else { "tasks.png" }))
+                    .unwrap();
+            }
+        }
         drop(reopened);
-        fs::remove_file(path).unwrap();
+        let again = open();
+        assert_eq!(again.book.width, 432);
+        assert_eq!(again.book.height, 344);
+        assert_eq!(again.book.note().progress(), "1/3");
+        assert_eq!(again.book.notes[1].body, sample);
+        drop(again);
+        fs::remove_file(path.with_extension("json")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }

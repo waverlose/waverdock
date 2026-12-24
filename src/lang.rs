@@ -58,6 +58,7 @@ pub fn tr(t: &str) -> &str {
         "磁吸跟随" => "Magnetic pull",
         "启动弹跳" => "Launch bounce",
         "图标倒影" => "Reflections",
+        "倒影幅度" => "Reflection level",
         "显示应用名称" => "App labels",
         "位置与窗口" => "Dock behavior",
         "位置吸附" => "Snap to position",

@@ -175,6 +175,7 @@ impl Canvas {
                 "悬停倍率",
                 "图标间距",
                 "底座圆角",
+                "倒影幅度",
             ][i],
         );
         self.zone(658, y - 14, 62, 28, Number(i));
@@ -481,6 +482,7 @@ impl Canvas {
                     (y + 11 + a) as f32 * s,
                     a as f32 * s,
                     13. * s,
+                    opt.look.reflection_level,
                 );
             }
             ic.paint(

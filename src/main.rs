@@ -417,7 +417,7 @@ unsafe fn run() {
         {
             dock_menu = None;
         }
-        if let Some(m) = memo.as_ref().filter(|m| !opt.widgets[6] || m.hidden()) {
+        if let Some(m) = memo.as_mut().filter(|m| !opt.widgets[6] || m.hidden()) {
             if m.can_close() {
                 memo = None;
             } else if !opt.widgets[6] {
@@ -883,6 +883,11 @@ unsafe fn run() {
                 msg = zeroed();
                 continue;
             }
+            if msg.message == WM_TIMER && msg.wParam == update::POLL {
+                gui_dirty |= gui.updater.poll(gui.h) && gui.tab == 6;
+                msg = zeroed();
+                continue;
+            }
             if msg.message == history::READY {
                 gui.history.poll();
                 gui_dirty |= gui.tab == 3 && opt.shot.history;
@@ -1152,8 +1157,9 @@ unsafe fn run() {
                                 edited = true;
                             }
                             Update => {
-                                if memo.as_ref().is_none_or(|m| m.can_close())
-                                    && update::select(gui.h)
+                                if (!gui.updater.ready()
+                                    || memo.as_mut().is_none_or(|m| m.can_close()))
+                                    && gui.updater.click(gui.h)
                                 {
                                     break;
                                 }
@@ -1219,6 +1225,7 @@ unsafe fn run() {
                                     gui.demo = Default::default();
                                     let defaults = dock::Look::default();
                                     opt.look.reflection = defaults.reflection;
+                                    opt.look.reflection_level = defaults.reflection_level;
                                     opt.look.bounce = defaults.bounce;
                                     opt.look.tilt = defaults.tilt;
                                     opt.look.magnetic = defaults.magnetic;
@@ -1248,7 +1255,12 @@ unsafe fn run() {
                             },
                             Toggle(i) => {
                                 match i {
-                                    26 => opt.look.reflection = !opt.look.reflection,
+                                    26 => {
+                                        opt.look.reflection = !opt.look.reflection;
+                                        if opt.look.reflection && opt.look.reflection_level == 0 {
+                                            opt.look.reflection_level = 52;
+                                        }
+                                    }
                                     27 => opt.look.bounce = !opt.look.bounce,
                                     16 => opt.look.tilt = !opt.look.tilt,
                                     17 => opt.look.magnetic = !opt.look.magnetic,
@@ -1826,7 +1838,10 @@ unsafe fn run() {
                 };
                 if opt.backdrop || n == 0 {
                     let height = 2. * pad
-                        + if opt.look.reflection && !paths.is_empty() {
+                        + if opt.look.reflection
+                            && opt.look.reflection_level > 0
+                            && !paths.is_empty()
+                        {
                             72.
                         } else {
                             62.
@@ -1948,7 +1963,16 @@ unsafe fn run() {
                             &live.icons[i - paths.len()]
                         };
                         if side && opt.look.reflection && !(held && dragging) {
-                            dock::side_reflect(image, &mut p, tx, ty, a * s, edge, 17. * s);
+                            dock::side_reflect(
+                                image,
+                                &mut p,
+                                tx,
+                                ty,
+                                a * s,
+                                edge,
+                                17. * s,
+                                opt.look.reflection_level,
+                            );
                         } else if opt.look.reflection && !(held && dragging) {
                             dock::reflect(
                                 image,
@@ -1957,6 +1981,7 @@ unsafe fn run() {
                                 (offset + 75. + jump * 0.12) * s,
                                 a * s,
                                 17. * s,
+                                opt.look.reflection_level,
                             );
                         }
                         dock::paint(image, &mut p, tx, ty, a * s, opt.layout.shadow, pose);
@@ -2137,7 +2162,7 @@ unsafe fn run() {
         if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
             break;
         }
-        if memo.as_ref().is_some_and(|m| m.event(&msg)) {
+        if memo.as_mut().is_some_and(|m| m.event(&msg)) {
             msg = zeroed();
             continue;
         }
