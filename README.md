@@ -5,9 +5,9 @@
 <p align="center">一款轻巧的 Windows 应用管理程序。常用应用随手可及。</p>
 
 <p align="center">
-  <a href="https://github.com/waverlose/waverdock/releases/download/v0.16.8/WaverDock-Setup-0.16.8-x64.exe"><strong>下载安装版</strong></a>
+  <a href="https://github.com/waverlose/waverdock/releases/download/v0.16.9/WaverDock-Setup-0.16.9-x64.exe"><strong>下载安装版</strong></a>
   &nbsp; · &nbsp;
-  <a href="https://github.com/waverlose/waverdock/releases/download/v0.16.8/WaverDock-0.16.8-win-x64.zip">便携版</a>
+  <a href="https://github.com/waverlose/waverdock/releases/download/v0.16.9/WaverDock-0.16.9-win-x64.zip">便携版</a>
   &nbsp; · &nbsp;
   <a href="docs/guide.md">使用指南</a>
   &nbsp; · &nbsp;
