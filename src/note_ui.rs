@@ -15,17 +15,19 @@ impl Canvas {
     ) {
         let (x, y, width) = rect;
         zones.push((x, y - 14, width, 28, action));
-        if selected || view.hot == Some(action) {
-            self.rect(
+        let hover = view.hot == Some(action);
+        let delete = matches!(action, Hit::Delete(_) | Hit::Remove(_));
+        if hover || selected {
+            self.raw_rect(
                 x,
                 y - 13,
                 width,
                 26,
                 9,
-                if selected {
-                    [0, 122, 255, 255]
+                if delete {
+                    [224, 65, 65, 26]
                 } else {
-                    [130, 130, 145, 48]
+                    [130, 130, 145, if hover { 49 } else { 32 }]
                 },
             );
         }
@@ -34,16 +36,75 @@ impl Canvas {
             y,
             width,
             13,
-            if selected {
-                self.style.theme.selected_text()
-            } else if matches!(action, Hit::Delete(_) | Hit::Remove(_)) {
+            if delete && hover {
                 [208, 51, 48, 255]
+            } else if delete || (!selected && !hover && matches!(action, Hit::Tasks | Hit::Body)) {
+                SUB
             } else {
                 INK
             },
             selected,
             label,
         );
+    }
+    fn note_pin(
+        &mut self,
+        zones: &mut Vec<Zone>,
+        view: &View,
+        action: Hit,
+        x: i32,
+        y: i32,
+        on: bool,
+    ) {
+        zones.push((x - 16, y - 15, 32, 30, action));
+        let hot = view.hot == Some(action);
+        if hot {
+            self.raw_rect(x - 14, y - 14, 28, 28, 9, [130, 130, 145, 48]);
+        }
+        let mut paint = Paint::default();
+        paint.set_color(color(self.style.theme.palette(if on {
+            [0, 122, 255, 255]
+        } else if hot {
+            INK
+        } else {
+            SUB
+        })));
+        let mut pin = PathBuilder::new();
+        pin.move_to(-4., -7.);
+        pin.line_to(4., -7.);
+        pin.line_to(3., -5.);
+        pin.line_to(3., -1.);
+        pin.quad_to(5.5, 0., 5.5, 2.);
+        pin.line_to(-5.5, 2.);
+        pin.quad_to(-5.5, 0., -3., -1.);
+        pin.line_to(-3., -5.);
+        pin.close();
+        let path = pin.finish().unwrap();
+        let scale = self.s * if action == Hit::Top { 1.05 } else { 0.9 };
+        let (sin, cos) = 0.62f32.sin_cos();
+        let t = Transform::from_row(
+            cos * scale,
+            sin * scale,
+            -sin * scale,
+            cos * scale,
+            x as f32 * self.s,
+            y as f32 * self.s,
+        );
+        let stroke = tiny_skia::Stroke {
+            width: 1.45,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        if on {
+            self.p.fill_path(&path, &paint, FillRule::Winding, t, None);
+        }
+        self.p.stroke_path(&path, &paint, &stroke, t, None);
+        let mut stem = PathBuilder::new();
+        stem.move_to(0., 2.);
+        stem.line_to(0., 8.);
+        self.p
+            .stroke_path(&stem.finish().unwrap(), &paint, &stroke, t, None);
     }
     fn user_text(&mut self, x: i32, y: i32, width: i32, text: &str, dim: bool) {
         // User content must not be run through the UI translation table.
@@ -87,7 +148,7 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
         } else {
             pick("列表", "Notes")
         },
-        view.list,
+        false,
     );
     c.note_button(
         &mut zones,
@@ -97,17 +158,7 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
         pick("新建", "New"),
         false,
     );
-    c.note_button(
-        &mut zones,
-        view,
-        (w - 152, 25, 82),
-        Top,
-        match book.top {
-            true => pick("窗口置顶", "On top"),
-            false => pick("窗口置顶", "On top"),
-        },
-        book.top,
-    );
+    c.note_pin(&mut zones, view, Top, w - 84, 25, book.top);
     c.note_button(
         &mut zones,
         view,
@@ -128,32 +179,47 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
         {
             let n = &book.notes[i];
             let y = 70 + row as i32 * 36;
-            if book.current == i || view.hot == Some(Open(i)) {
-                c.rect(12, y - 16, w - 24, 32, 9, [128, 128, 145, 42]);
+            let hover = matches!(view.hot,Some(Open(j)|Pin(j)|Delete(j)) if j==i);
+            if book.current == i || hover {
+                c.raw_rect(
+                    12,
+                    y - 16,
+                    w - 24,
+                    32,
+                    9,
+                    [128, 128, 145, if hover { 42 } else { 24 }],
+                );
             }
-            zones.push((16, y - 16, w - 152, 32, Open(i)));
-            c.user_text(22, y, w - 192, n.title(), false);
-            c.centered(w - 168, y, 42, 12, SUB, false, &n.progress());
-            c.note_button(
-                &mut zones,
-                view,
-                (w - 124, y, 57),
-                Pin(i),
-                if n.pinned {
-                    pick("已置顶", "Unpin")
-                } else {
-                    pick("置顶", "Pin")
-                },
-                n.pinned,
-            );
-            c.note_button(
-                &mut zones,
-                view,
-                (w - 66, y, 52),
-                Delete(i),
-                pick("删除", "Delete"),
-                false,
-            );
+            zones.push((12, y - 16, w - 24, 32, Open(i)));
+            let reserve = if hover {
+                124
+            } else {
+                34 + if n.pinned { 34 } else { 0 } + if n.tasks.is_empty() { 0 } else { 52 }
+            };
+            c.user_text(22, y, w - reserve, n.title(), false);
+            if hover {
+                c.note_button(
+                    &mut zones,
+                    view,
+                    (w - 104, y, 56),
+                    Delete(i),
+                    pick("删除", "Delete"),
+                    false,
+                );
+            } else if !n.tasks.is_empty() {
+                c.centered(
+                    w - if n.pinned { 102 } else { 70 },
+                    y,
+                    52,
+                    12,
+                    SUB,
+                    false,
+                    &n.progress(),
+                );
+            }
+            if hover || n.pinned {
+                c.note_pin(&mut zones, view, Pin(i), w - 30, y, n.pinned);
+            }
         }
         c.text(
             22,
@@ -163,10 +229,16 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
             SUB,
             false,
             &format!(
-                "{}  ·  {} / {}",
-                pick("备忘录", "Notes"),
-                (offset + view.rows()).min(book.notes.len()),
-                book.notes.len()
+                "{} {}",
+                book.notes.len(),
+                pick(
+                    "篇笔记",
+                    if book.notes.len() == 1 {
+                        "note"
+                    } else {
+                        "notes"
+                    }
+                )
             ),
         );
     } else {
@@ -194,11 +266,12 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
                 .enumerate()
             {
                 let y = 70 + row as i32 * 36;
-                if view.editing == Some(i) || matches!(view.hot,Some(Edit(j)|Check(j)) if i==j) {
+                let hover = matches!(view.hot,Some(Edit(j)|Check(j)|Remove(j)) if i==j);
+                if view.editing == Some(i) || hover {
                     c.rect(12, y - 16, w - 24, 32, 9, [128, 128, 145, 46]);
                 }
                 zones.push((12, y - 16, 34, 32, Check(i)));
-                zones.push((46, y - 16, w - 112, 32, Edit(i)));
+                zones.push((46, y - 16, w - 58, 32, Edit(i)));
                 c.rect(
                     20,
                     y - 9,
@@ -216,15 +289,23 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
                 } else {
                     c.rect(22, y - 7, 14, 14, 7, [246, 246, 248, 255]);
                 }
-                c.user_text(49, y, w - 120, &task.text, task.done);
-                c.note_button(
-                    &mut zones,
-                    view,
-                    (w - 66, y, 52),
-                    Remove(i),
-                    pick("删除", "Delete"),
-                    false,
+                c.user_text(
+                    49,
+                    y,
+                    w - if hover { 124 } else { 72 },
+                    &task.text,
+                    task.done,
                 );
+                if hover {
+                    c.note_button(
+                        &mut zones,
+                        view,
+                        (w - 66, y, 52),
+                        Remove(i),
+                        pick("删除", "Delete"),
+                        false,
+                    );
+                }
             }
             c.raw_rect(18, h - 98, w - 36, 1, 0, [128, 128, 145, 56]);
             c.note_button(
@@ -237,7 +318,7 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
                 } else {
                     pick("添加", "Add")
                 },
-                true,
+                false,
             );
         }
         c.raw_rect(16, h - 48, w - 32, 1, 0, [128, 128, 145, 55]);
@@ -253,20 +334,22 @@ pub(super) unsafe fn render(style: Style, size: SIZE, s: f32, view: &View) -> (B
         c.note_button(
             &mut zones,
             view,
-            (84, h - 24, 120),
+            (84, h - 24, if note.tasks.is_empty() { 64 } else { 94 }),
             Tasks,
             tasks.trim(),
             note.checklist,
         );
-        c.centered(
-            w - 108,
-            h - 24,
-            68,
-            12,
-            SUB,
-            false,
-            &format!("{} / {}", book.current + 1, book.notes.len()),
-        );
+        if book.notes.len() > 1 {
+            c.centered(
+                w - 108,
+                h - 24,
+                68,
+                12,
+                SUB,
+                false,
+                &format!("{} / {}", book.current + 1, book.notes.len()),
+            );
+        }
     }
     let tint = style
         .theme

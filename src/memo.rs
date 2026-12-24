@@ -744,12 +744,14 @@ impl Memo {
                 return true;
             }
         }
-        let hit = self
-            .zones
-            .iter()
-            .rev()
-            .find(|&&(l, t, w, h, _)| x >= l && x < l + w && y >= t && y < t + h)
-            .map(|z| z.4);
+        let hit_at = |zones: &[Zone]| {
+            zones
+                .iter()
+                .rev()
+                .find(|&&(l, t, w, h, _)| x >= l && x < l + w && y >= t && y < t + h)
+                .map(|z| z.4)
+        };
+        let hit = hit_at(&self.zones);
         if msg.message == WM_MOUSEMOVE {
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
                 TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -757,6 +759,12 @@ impl Memo {
             if hit != self.hot {
                 self.hot = hit;
                 self.redraw();
+                // A pointer may enter directly over a newly revealed row action.
+                let revealed = hit_at(&self.zones);
+                if revealed != hit {
+                    self.hot = revealed;
+                    self.redraw();
+                }
                 let mut args = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -966,9 +974,36 @@ fn memo_editor_reopens() {
         reopened.resize(432, 344);
         assert!(!reopened.book.top);
         assert_eq!(reopened.book.order(), vec![1, 0]);
+        for (list, hot, expected) in [
+            (false, None, None),
+            (true, None, None),
+            (false, Some(Hit::Check(1)), Some(Hit::Remove(1))),
+            (false, Some(Hit::Remove(1)), Some(Hit::Remove(1))),
+            (true, Some(Hit::Open(0)), Some(Hit::Delete(0))),
+            (true, Some(Hit::Pin(1)), Some(Hit::Delete(1))),
+        ] {
+            reopened.list = list;
+            reopened.hot = hot;
+            reopened.redraw();
+            let deletes: Vec<_> = reopened
+                .zones
+                .iter()
+                .map(|z| z.4)
+                .filter(|id| matches!(id, Hit::Delete(_) | Hit::Remove(_)))
+                .collect();
+            assert_eq!(deletes, expected.into_iter().collect::<Vec<_>>());
+            assert!(reopened.zones.iter().any(|z| z.4 == Hit::Top));
+        }
         if let Some(root) = std::env::var_os("WAVER_NOTE_PREVIEW") {
-            for list in [false, true] {
+            for (list, hot, file) in [
+                (false, None, "tasks.png"),
+                (true, None, "notes.png"),
+                (false, Some(Hit::Remove(1)), "tasks-hover.png"),
+                (true, Some(Hit::Open(0)), "notes-hover.png"),
+            ] {
                 reopened.list = list;
+                reopened.hot = hot;
+                reopened.book.top = hot.is_some();
                 let size = SIZE { cx: 432, cy: 344 };
                 let b = manager::note_frame(reopened.style, size, 1., &reopened.view()).0;
                 let mut p = Pixmap::new(432, 344).unwrap();
@@ -976,8 +1011,7 @@ fn memo_editor_reopens() {
                 for px in p.data_mut().chunks_exact_mut(4) {
                     px.swap(0, 2);
                 }
-                p.save_png(PathBuf::from(&root).join(if list { "notes.png" } else { "tasks.png" }))
-                    .unwrap();
+                p.save_png(PathBuf::from(&root).join(file)).unwrap();
             }
         }
         drop(reopened);
