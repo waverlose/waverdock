@@ -465,7 +465,7 @@ impl Manager {
                 self.demo.reset_cache();
                 c.wallpaper(opt, icons, true);
                 if self.demo.draw(&mut c, opt, paths, icons) && !preview {
-                    SetTimer(self.h, 81, 16, None);
+                    SetTimer(self.h, 81, self.demo.delay(), None);
                 }
             } else {
                 c.wallpaper(opt, icons, false);

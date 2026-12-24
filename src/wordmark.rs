@@ -208,6 +208,21 @@ impl Motion {
         stride: usize,
         rect: [usize; 4],
     ) {
+        self.patch_bytes(layer, src.data, stride, rect);
+    }
+    pub(super) unsafe fn patch_preview(&mut self, layer: HWND, p: &mut Pixmap, rect: [usize; 4]) {
+        let stride = p.width() as usize;
+        let [x, y, right, bottom] = rect;
+        for row in y..bottom {
+            for px in
+                p.data_mut()[(row * stride + x) * 4..(row * stride + right) * 4].chunks_exact_mut(4)
+            {
+                px.swap(0, 2);
+            }
+        }
+        self.patch_bytes(layer, p.data().as_ptr(), stride, rect);
+    }
+    unsafe fn patch_bytes(&mut self, layer: HWND, src: *const u8, stride: usize, rect: [usize; 4]) {
         let Some(frame) = self.frame.as_mut() else {
             return;
         };
@@ -217,7 +232,7 @@ impl Motion {
         for row in y..bottom {
             let off = (row * width + x) * 4;
             let len = (right - x) * 4;
-            let data = src.data.add((row * stride + x) * 4);
+            let data = src.add((row * stride + x) * 4);
             copy_nonoverlapping(data, frame.bmp.data.add(off), len);
             if off + len <= frame.base.len() {
                 copy_nonoverlapping(data, frame.base.as_mut_ptr().add(off), len);
@@ -355,6 +370,8 @@ fn motion_round_trip() {
 const ART_TIMER: usize = 85;
 #[derive(Default)]
 pub(super) struct SignatureArt {
+    wave: Vec<WaveColumn>,
+    invalidated: bool,
     base: Vec<u8>,
     pose: Pose,
     goal: Pose,
@@ -362,6 +379,19 @@ pub(super) struct SignatureArt {
     pulse: Option<Instant>,
     style: Style,
     running: bool,
+}
+// Samples refer only to pixels inside the ribbon, never the navigation strip.
+struct WaveColumn {
+    x: f32,
+    first: usize,
+    samples: Vec<([u8; 4], f32)>,
+}
+fn tint(px: &mut [u8], col: [u32; 3], alpha: f32) {
+    let a = (alpha.clamp(0., 1.) * 255.).round() as u32;
+    for i in 0..3 {
+        px[i] = ((col[i] * a + px[i] as u32 * (255 - a) + 127) / 255) as u8;
+    }
+    px[3] = (a + (px[3] as u32 * (255 - a) + 127) / 255) as u8;
 }
 impl SignatureArt {
     fn span(size: SIZE, s: f32) -> std::ops::Range<usize> {
@@ -374,6 +404,7 @@ impl SignatureArt {
             .last
             .replace(now)
             .map_or(0.016, |t| (now - t).as_secs_f32().min(0.05));
+        let old = self.pose;
         let moving = follow(&mut self.pose, self.goal, dt);
         let t = self
             .pulse
@@ -382,14 +413,80 @@ impl SignatureArt {
         if t >= 1. {
             self.pulse = None;
         }
-        let kick = (t * std::f32::consts::TAU * 1.65).sin() * (1. - t).powi(2);
+        let stride = size.cx as usize;
+        let dst = std::slice::from_raw_parts_mut(b.data, stride * size.cy as usize * 4);
+        if self.invalidated || self.wave.is_empty() || old != self.pose {
+            self.invalidated = false;
+            self.paint_logo(dst, size, s);
+            self.cache_wave(dst, stride, s);
+        }
+        let ribbon = match self.style.theme {
+            Theme::Black => [255, 237, 225],
+            Theme::Purple => [218, 85, 138],
+            Theme::White => [98, 72, 53],
+        };
+        // A single soft highlight travels along a fixed curve on entry.
+        let head = -1.42 + 2.84 * t;
+        for col in &self.wave {
+            let d = (col.x - head) / 0.42;
+            let light = (1. - d * d).max(0.).powi(3);
+            let mut i = col.first;
+            for (base, coverage) in &col.samples {
+                let px = &mut dst[i..i + 4];
+                px.copy_from_slice(base);
+                tint(px, ribbon, *coverage * (0.24 + 0.72 * light));
+                i += stride * 4;
+            }
+        }
+        moving || self.pulse.is_some()
+    }
+    fn cache_wave(&mut self, dst: &[u8], stride: usize, s: f32) {
+        let left = (211. * s) as usize;
+        self.wave
+            .resize_with((745. * s) as usize - left, || WaveColumn {
+                x: 0.,
+                first: 0,
+                samples: vec![],
+            });
+        for (ix, col) in self.wave.iter_mut().enumerate() {
+            let x = ix + left;
+            let q = ((x as f32 + 0.5) / s - 478.) / 267.;
+            let edge = (1. - q * q).max(0.);
+            let phase = q * 3.8 + 0.35;
+            let y = (276. + phase.sin() * 13.) * s;
+            let top = (y - 12. * s).floor() as usize;
+            col.x = q;
+            col.first = (top * stride + x) * 4;
+            col.samples.clear();
+            for row in top..(y + 12. * s).ceil() as usize {
+                let dist = (row as f32 + 0.5 - y).abs();
+                // Analytic pixel coverage plus a continuous soft halo.
+                let core = (0.5 + 0.64 * s - dist).clamp(0., 1.);
+                let halo = (1. - dist / (12. * s)).max(0.).powi(3);
+                let j = (row * stride + x) * 4;
+                col.samples.push((
+                    dst[j..j + 4].try_into().unwrap(),
+                    edge * (0.83 * core + 0.17 * halo),
+                ));
+            }
+        }
+    }
+    fn paint_logo(&self, dst: &mut [u8], size: SIZE, s: f32) {
         let [u, v, lift] = self.pose;
-        let view = View::new([u * 0.86, v * 0.82, lift * 1.7 + kick * 3.]);
+        let view = View::new([u * 0.86, v * 0.82, lift * 1.7]);
         let tex = texture();
         let ratio = tex.width() as f32 / WIDTH;
         let stride = size.cx as usize;
-        let dst = std::slice::from_raw_parts_mut(b.data, stride * size.cy as usize * 4);
-        dst[Self::span(size, s)].copy_from_slice(&self.base);
+        let span = Self::span(size, s);
+        // Navigation has its own clock. Never restore its stale highlight.
+        let x0 = (204. * s) as usize * 4;
+        let x1 = (751. * s) as usize * 4;
+        for (row, raw) in dst[span]
+            .chunks_exact_mut(stride * 4)
+            .zip(self.base.chunks_exact(stride * 4))
+        {
+            row[x0..x1].copy_from_slice(&raw[x0..x1]);
+        }
         let dark = self.style.theme == Theme::Black;
         let purple = self.style.theme == Theme::Purple;
         let ink: [u32; 3] = if dark {
@@ -399,45 +496,22 @@ impl SignatureArt {
         } else {
             [50, 28, 13]
         };
-        let ribbon: [u32; 3] = if purple {
-            [232, 96, 135]
-        } else if dark {
-            [255, 206, 171]
+        let ribbon = if dark {
+            [255, 215, 188]
         } else {
-            [177, 97, 45]
+            [150, 108, 87]
         };
-        let blend = |px: &mut [u8], col: [u32; 3], alpha: f32| {
-            let a = (alpha * 255.).clamp(0., 255.) as u32;
-            for i in 0..3 {
-                px[i] = ((col[i] * a + px[i] as u32 * (255 - a) + 127) / 255) as u8;
-            }
-            px[3] = (a + (px[3] as u32 * (255 - a) + 127) / 255) as u8;
-        };
-        for ix in (205. * s) as usize..(750. * s) as usize {
-            let x = (ix as f32 + 0.5) / s;
-            let q = (x - 478.) / 270.;
-            let edge = (1. - q * q).max(0.);
-            let sweep = (1. - ((q + 1.42 - 2.84 * t) / 0.37).abs()).max(0.).powi(2);
-            let phase = 3.8 * q + 0.65 * u + kick;
-            let wave_y = 276. + (phase + 0.35).sin() * 13. + v * 9. - sweep * 12.;
-            let depth = 17. + 12. * (phase - 1.).cos() + lift * 6.;
-            for iy in (87. * s) as usize..(320. * s) as usize {
-                let y = (iy as f32 + 0.5) / s;
+        for iy in (92. * s) as usize..(312. * s) as usize {
+            let y = (iy as f32 + 0.5) / s;
+            let fy = (1. - ((y - 202.) / 110.).powi(2)).max(0.).powi(2);
+            for ix in (205. * s) as usize..(750. * s) as usize {
+                let x = (ix as f32 + 0.5) / s;
                 let j = (iy * stride + ix) * 4;
                 let px = &mut dst[j..j + 4];
-                let dy = (y - wave_y) / depth;
-                let fade = (1. - ((y - 205.) / 114.).abs().powi(4)).max(0.);
-                let glow = edge * fade * (0.09 + 0.12 * lift + 0.13 * sweep)
-                    / (1. + ((q - u * 0.57) * 1.9).powi(2) + ((y - 200. - v * 31.) / 68.).powi(2));
-                let silk = if dy.abs() < 1. {
-                    let crease = (1. - dy.abs()).powi(3);
-                    crease * (0.17 + 0.21 * lift + 0.36 * sweep) * (if dy < 0. { 1. } else { 0.32 })
-                } else {
-                    0.
-                };
-                let a = glow + silk * edge * (1. - ((y - 275.) / 45.).abs().powi(4)).max(0.);
-                if a > 0.004 {
-                    blend(px, ribbon, a);
+                let q = (x - 478.) / 270.;
+                let glow = fy * (1. - q * q).max(0.).powi(2) * (0.07 + 0.08 * lift);
+                if glow > 0.002 {
+                    tint(px, ribbon, glow);
                 }
                 let (tx, ty) = view.uv((x - 478.) / 2.9 + CX, (y - 200.) / 2.9 + CY);
                 let (tx, ty) = (tx * ratio, ty * ratio);
@@ -455,14 +529,10 @@ impl SignatureArt {
                 let alpha =
                     (sample(idx) * (1. - fy) + sample(idx + 4 * tex.width() as usize) * fy) / 255.;
                 if alpha > 0. {
-                    blend(px, ink, alpha);
-                    if sweep > 0. {
-                        blend(px, ribbon, sweep * alpha * 0.87);
-                    }
+                    tint(px, ink, alpha);
                 }
             }
         }
-        moving || self.pulse.is_some()
     }
 }
 impl Manager {
@@ -484,7 +554,12 @@ impl Manager {
         if art.base.is_empty() && style.effects && !preview {
             art.pulse = Some(Instant::now());
         }
-        art.base = std::slice::from_raw_parts(b.data.add(span.start), span.len()).to_vec();
+        art.base.clear();
+        art.base.extend_from_slice(std::slice::from_raw_parts(
+            b.data.add(span.start),
+            span.len(),
+        ));
+        art.invalidated = true;
         art.style = style;
         if art.paint(b, size, s) && !preview && !art.running {
             art.running = SetTimer(self.h, ART_TIMER, 16, None) != 0;
@@ -503,7 +578,7 @@ impl Manager {
         let art = &mut self.signature;
         if msg.message == WM_TIMER && msg.wParam == ART_TIMER {
             if let Some(frame) = self.motion.frame.as_ref() {
-                if IsWindowVisible(self.h) != 0 && !art.base.is_empty() {
+                if IsWindowVisible(self.h) != 0 && !art.base.is_empty() && art.running {
                     let again = art.paint(&frame.bmp, frame.size, frame.scale);
                     frame.present(self.layer);
                     if again {
@@ -534,5 +609,32 @@ impl Manager {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn about_flow_preserves_sidebar_and_logo() {
+    unsafe {
+        let size = SIZE { cx: 768, cy: 554 };
+        let b = Bitmap::new(size.cx, size.cy);
+        std::ptr::write_bytes(b.data, 0, 768 * 554 * 4);
+        let mut art = SignatureArt {
+            base: vec![0; SignatureArt::span(size, 1.).len()],
+            ..Default::default()
+        };
+        let sidebar = (190 * 768 + 50) * 4;
+        *b.data.add(sidebar) = 93;
+        assert!(!art.paint(&b, size, 1.));
+        assert_eq!(*b.data.add(sidebar), 93);
+        let pixels = || std::slice::from_raw_parts(b.data, 768 * 554 * 4).to_vec();
+        let before = pixels();
+        art.pulse = Some(Instant::now() - std::time::Duration::from_millis(660));
+        assert!(art.paint(&b, size, 1.));
+        let during = pixels();
+        assert_eq!(before[..250 * 768 * 4], during[..250 * 768 * 4]);
+        assert!(before != during);
+        art.pulse = Some(Instant::now() - std::time::Duration::from_secs(2));
+        assert!(!art.paint(&b, size, 1.));
+        assert!(before == pixels());
     }
 }

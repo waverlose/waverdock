@@ -1,7 +1,5 @@
 use super::*;
-use tiny_skia::{
-    Color, GradientStop, LineCap, LineJoin, LinearGradient, Point, SpreadMode, Stroke,
-};
+use tiny_skia::{Color, LineCap, LineJoin, Stroke};
 pub const TRACK: i32 = 390;
 pub const SPAN: i32 = 253;
 const BLUE: RGB = [0, 122, 255, 255];
@@ -368,101 +366,39 @@ impl Canvas {
         }
     }
     pub(super) fn wallpaper(&mut self, opt: &Options, icons: &[AppIcon], only_bg: bool) {
-        let mut bg = Pixmap::new(508, 146).unwrap();
-        let mut path = PathBuilder::new();
-        path.push_rect(tiny_skia::Rect::from_xywh(0., 0., 508., 146.).unwrap());
-        let mut fill = |q: PathBuilder, start: (f32, f32), end: (f32, f32), colors: [RGB; 3]| {
-            let mut ink = Paint::default();
-            ink.shader = LinearGradient::new(
-                Point::from_xy(start.0, start.1),
-                Point::from_xy(end.0, end.1),
-                colors
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, c)| GradientStop::new(i as f32 / 2., color(c)))
-                    .collect(),
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            bg.fill_path(
-                &q.finish().unwrap(),
-                &ink,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
+        // A single satin fold, cached at 2x with premultiplied rounded edges.
+        use std::sync::OnceLock;
+        static CACHE: [OnceLock<Pixmap>; 3] = [const { OnceLock::new() }; 3];
+        let (slot, base, range) = match self.style.theme {
+            Theme::Black => (0, [32., 33., 36.], 57.),
+            Theme::White => (1, [171., 174., 180.], 68.),
+            Theme::Purple => (2, [99., 91., 128.], 79.),
         };
-        fill(
-            path,
-            (0., 0.),
-            (460., 140.),
-            [
-                [46, 84, 204, 255],
-                [154, 183, 255, 255],
-                [251, 222, 195, 255],
-            ],
-        );
-        let mut wave = |y: f32, curve: [f32; 6], l: [RGB; 3], end: (f32, f32)| {
-            let mut p = PathBuilder::new();
-            p.move_to(0., y);
-            p.cubic_to(curve[0], curve[1], curve[2], curve[3], curve[4], curve[5]);
-            p.line_to(508., 160.);
-            p.line_to(0., 160.);
-            p.close();
-            fill(p, (75., 152.), end, l);
-        };
-        wave(
-            57.,
-            [160., -81., 304., 188., 508., -12.],
-            [
-                [124, 141, 254, 255],
-                [220, 182, 254, 255],
-                [255, 175, 128, 255],
-            ],
-            (347., 10.),
-        );
-        wave(
-            138.,
-            [245., -39., 310., 173., 508., 13.],
-            [
-                [21, 73, 194, 255],
-                [116, 86, 220, 255],
-                [255, 128, 155, 255],
-            ],
-            (419., 45.),
-        );
-        wave(
-            25.,
-            [145., 217., 368., -7., 508., 64.],
-            [[9, 34, 133, 255], [70, 53, 190, 255], [178, 113, 240, 255]],
-            (388., 22.),
-        );
-        wave(
-            80.,
-            [139., 270., 396., -56., 508., 98.],
-            [[25, 62, 190, 255], [37, 92, 227, 255], [90, 183, 255, 255]],
-            (474., 79.),
-        );
+        let bg = CACHE[slot].get_or_init(|| {
+            let mut p = Pixmap::new(1016, 196).unwrap();
+            for x in 0..1016 {
+                let u = (x as f32 + 0.5) / 1016.;
+                let crest = 0.5 + 0.31 * (5.4 * u - 0.3).sin();
+                let dx = ((x as f32 - 507.5).abs() - 484.).max(0.);
+                for y in 0..196 {
+                    let v = (y as f32 + 0.5) / 196.;
+                    let d = v - crest;
+                    let dy = ((y as f32 - 97.5).abs() - 74.).max(0.);
+                    let alpha = (24.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+                    let t = ((d + 0.012) / 0.024).clamp(0., 1.);
+                    let light = 0.13 + 0.22 * u + 0.12 * (1. - v) + 0.56 / (1. + d * d * 9.)
+                        - 0.35 * t * t * (3. - 2. * t);
+                    let i = (y * 1016 + x) * 4;
+                    let px = &mut p.data_mut()[i..i + 4];
+                    for k in 0..3 {
+                        px[k] = ((base[k] + light * range) * alpha).round() as u8;
+                    }
+                    px[3] = (255. * alpha).round() as u8;
+                }
+            }
+            p
+        });
         let s = self.s;
-        let mut mask = tiny_skia::Mask::new(self.p.width(), self.p.height()).unwrap();
-        let mut p = PathBuilder::new();
-        p.move_to(236., 73.);
-        p.line_to(720., 73.);
-        p.quad_to(732., 73., 732., 85.);
-        p.line_to(732., 159.);
-        p.quad_to(732., 171., 720., 171.);
-        p.line_to(236., 171.);
-        p.quad_to(224., 171., 224., 159.);
-        p.line_to(224., 85.);
-        p.quad_to(224., 73., 236., 73.);
-        p.close();
-        mask.fill_path(
-            &p.finish().unwrap(),
-            FillRule::Winding,
-            true,
-            Transform::from_scale(s, s),
-        );
         self.p.draw_pixmap(
             0,
             0,
@@ -471,8 +407,8 @@ impl Canvas {
                 quality: FilterQuality::Bilinear,
                 ..Default::default()
             },
-            Transform::from_row(s, 0., 0., s * 98. / 146., 224. * s, 73. * s),
-            Some(&mask),
+            Transform::from_row(s * 0.5, 0., 0., s * 0.5, 224. * s, 73. * s),
+            None,
         );
         if only_bg {
             return;

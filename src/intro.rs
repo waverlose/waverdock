@@ -181,8 +181,19 @@ pub struct Demo {
     pointer: Option<(i32, i32)>,
     samples: Vec<AppIcon>,
     backdrop: Option<Pixmap>,
+    scratch: Option<Pixmap>,
 }
 impl Demo {
+    pub(super) fn delay(&self) -> u32 {
+        if let Some((2 | 16 | 17 | 27, at)) = self.start {
+            let phase = at.elapsed().as_millis() % 1914;
+            if phase >= 1320 {
+                return (1914 - phase) as u32;
+            }
+        }
+        16
+    }
+
     // The welcome banner illustrates the edge, independent of desktop DPI,
     // custom spacing, offsets or icon size. Never squeeze a long pin list.
     pub(super) fn guide_draw(&mut self, c: &mut Canvas, opt: &Options, icons: &[AppIcon]) {
@@ -439,10 +450,17 @@ impl Manager {
         if !matches!(self.tab, 5 | 7) || IsWindowVisible(self.h) == 0 {
             return;
         }
-        let Some(p) = self.demo.backdrop.clone() else {
+        let Some(bg) = self.demo.backdrop.as_ref() else {
             return;
         };
         let s = self.s;
+        let mut p = self
+            .demo
+            .scratch
+            .take()
+            .filter(|p| p.width() == bg.width() && p.height() == bg.height())
+            .unwrap_or_else(|| bg.clone());
+        p.data_mut().copy_from_slice(bg.data());
         let width = p.width() as usize;
         let mut c = Canvas {
             style: opt.style,
@@ -456,16 +474,17 @@ impl Manager {
         if self.tab == 7 {
             self.demo.guide_draw(&mut c, opt, icons);
         } else if self.demo.draw(&mut c, opt, paths, icons) {
-            SetTimer(self.h, 81, 16, None);
+            SetTimer(self.h, 81, self.demo.delay(), None);
         }
-        let b = c.finish();
         let px = |n: f32| (n * s).round() as usize;
-        self.motion.patch(
-            self.layer,
-            &b,
-            width,
-            [px(225.), px(74.), px(731.), px(170.)],
-        );
+        let rect = [px(225.), px(74.), px(731.), px(170.)];
+        if c.labels.is_empty() {
+            self.motion.patch_preview(self.layer, &mut c.p, rect);
+        } else {
+            let b = c.finish();
+            self.motion.patch(self.layer, &b, width, rect);
+        }
+        self.demo.scratch = Some(c.p);
     }
 }
 
