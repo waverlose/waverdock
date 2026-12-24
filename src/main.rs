@@ -870,7 +870,7 @@ unsafe fn run() {
                 KillTimer(gui.h, 81);
                 gui.demo_frame(&opt, &paths, &icons);
             }
-            if gui.tab == 5 && matches!(msg.message, WM_MOUSEMOVE | 0x02A3) {
+            if matches!(gui.tab, 5 | 7) && matches!(msg.message, WM_MOUSEMOVE | 0x02A3) {
                 if gui
                     .demo
                     .pointer((msg.message == WM_MOUSEMOVE && opt.style.effects).then_some((mx, my)))
@@ -1190,6 +1190,7 @@ unsafe fn run() {
                                     opt.look.radius = defaults.radius;
                                     opt.look.peak = defaults.peak;
                                 } else if gui.tab == 5 {
+                                    gui.demo = Default::default();
                                     let defaults = dock::Look::default();
                                     opt.look.reflection = defaults.reflection;
                                     opt.look.bounce = defaults.bounce;

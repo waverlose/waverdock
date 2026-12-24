@@ -1,6 +1,18 @@
 use super::*;
 use crate::lang::pick;
 impl Canvas {
+    fn centered(&mut self, x: i32, y: i32, width: i32, size: i32, col: RGB, bold: bool, t: &str) {
+        self.labels.push((
+            x,
+            y,
+            width,
+            size,
+            self.style.theme.palette(col),
+            bold,
+            lang::tr(t).to_owned(),
+            true,
+        ));
+    }
     fn pill(&mut self, x: i32, y: i32, w: i32, t: &str, id: Action, primary: bool) {
         let active = self.hot == Some(id);
         self.rect(
@@ -21,10 +33,10 @@ impl Canvas {
                 [128, 128, 145, 30]
             },
         );
-        self.text(
-            x + 14,
+        self.centered(
+            x,
             y,
-            w - 20,
+            w,
             13,
             if primary {
                 self.style.theme.selected_text()
@@ -43,7 +55,7 @@ impl Canvas {
         self.language();
         if guide {
             self.pill(654, 42, 78, pick("跳过", "Skip"), Start(false), false);
-            self.wallpaper(opt, icons, false);
+            self.wallpaper(opt, icons, true);
             self.text(
                 225,
                 207,
@@ -80,16 +92,16 @@ impl Canvas {
                     self.rect(
                         x,
                         277,
-                        163,
+                        164,
                         40,
                         10,
                         if on { [0, 122, 255, 255] } else { EDGE },
                     );
                 }
-                self.text(
-                    x + 60,
+                self.centered(
+                    x,
                     297,
-                    96,
+                    164,
                     15,
                     if on {
                         self.style.theme.selected_text()
@@ -99,20 +111,17 @@ impl Canvas {
                     on,
                     t,
                 );
-                self.zone(x, 277, 163, 40, DockEdge(e));
+                self.zone(x, 277, 164, 40, DockEdge(e));
             }
             for (i, t) in [
-                pick(
-                    "拖入应用即可固定，拖到另一个图标上停留可创建文件夹。",
-                    "Drop apps to pin them. Hold one over another to group.",
-                ),
+                pick("拖入应用即可固定", "Drop apps to pin them."),
                 pick(
                     "打开「组件」，添加时钟、截图或备忘录。",
                     "Open Tools to add a clock, screenshots or notes.",
                 ),
                 pick(
-                    "最小化后，点击系统托盘中的 WaverDock 即可回来。",
-                    "Click WaverDock in the system tray to return.",
+                    "最小化后，在系统托盘中找到 waverdock！",
+                    "After minimizing, find WaverDock in the system tray!",
                 ),
             ]
             .iter()
@@ -200,15 +209,91 @@ impl Canvas {
 #[derive(Default)]
 pub struct Demo {
     start: Option<(usize, Instant)>,
+    paused: Option<usize>,
     pointer: Option<(i32, i32)>,
     samples: Vec<AppIcon>,
     backdrop: Option<Pixmap>,
 }
 impl Demo {
+    // The welcome banner illustrates the edge, independent of desktop DPI,
+    // custom spacing, offsets or icon size. Never squeeze a long pin list.
+    pub(super) fn guide_draw(&mut self, c: &mut Canvas, opt: &Options, icons: &[AppIcon]) {
+        if self.backdrop.is_none() {
+            self.backdrop = c.p.clone_rect(
+                tiny_skia::IntRect::from_xywh(0, 0, c.p.width(), (176. * c.s).ceil() as u32)
+                    .unwrap(),
+            );
+        }
+        let side = opt.layout.edge.side();
+        let count = icons.len().min(if side { 3 } else { 7 });
+        if count == 0 {
+            c.centered(235, 122, 486, 14, WHITE, true, "在「固定应用」中添加项目");
+            return;
+        }
+        let (cx, cy, pitch, side_len) = match opt.layout.edge {
+            dock::Edge::Left => (257., 122., 26., 19.),
+            dock::Edge::Right => (699., 122., 26., 19.),
+            dock::Edge::Bottom => (478., 125., 56., 36.),
+        };
+        let (w, h) = if side {
+            (36, count as i32 * 26 + 8)
+        } else {
+            (count as i32 * 56 + 16, 60)
+        };
+        if opt.backdrop {
+            let (r, color) = opt.base(w.min(h) as f32);
+            c.raw_rect(
+                cx as i32 - w / 2,
+                cy as i32 - h / 2,
+                w,
+                h,
+                (r as i32).min(w.min(h) / 2),
+                color,
+            );
+        }
+        for (i, img) in icons.iter().take(count).enumerate() {
+            let d = (i as f32 - (count - 1) as f32 * 0.5) * pitch;
+            let (x, y) = if side { (cx, cy + d) } else { (cx + d, cy) };
+            let mut pose = dock::Motion::default();
+            let mut z = 0.;
+            if let Some((px, py)) = self.pointer.filter(|_| opt.style.effects) {
+                let dx = (px as f32 - x) / side_len;
+                let dy = (py as f32 - y) / side_len;
+                let weight = (1. - (dx * dx + dy * dy) * 0.6).clamp(0., 1.);
+                if !opt.still {
+                    z = weight * (opt.peak() - 1.).min(0.36);
+                }
+                if opt.look.tilt {
+                    pose.u = dx * weight * 1.9;
+                    pose.v = dy * weight * 1.9;
+                }
+                if opt.look.magnetic {
+                    pose.pull = dx * weight * 6.;
+                    pose.rise = dy * weight * 6.;
+                }
+            }
+            let size = side_len * (1. + z);
+            let left = x - size / 2. + pose.pull;
+            let top = y - size / 2. + pose.rise;
+            if opt.look.reflection && !side {
+                dock::reflect(img, &mut c.p, left * c.s, 146. * c.s, size * c.s, 12. * c.s);
+            }
+            dock::paint(
+                img,
+                &mut c.p,
+                left * c.s,
+                top * c.s,
+                size * c.s,
+                opt.layout.shadow,
+                pose,
+            );
+        }
+    }
     pub fn reset_cache(&mut self) {
         self.backdrop = None;
     }
     pub fn play(&mut self, i: usize, o: &Options) {
+        self.paused = None;
         self.start = (o.style.effects
             && match i {
                 2 => !o.still,
@@ -230,7 +315,11 @@ impl Demo {
         }
         self.pointer = p;
         if p.is_some() {
-            self.start = None;
+            if let Some((id, _)) = self.start.take() {
+                self.paused = Some(id);
+            }
+        } else if let Some(id) = self.paused.take() {
+            self.start = Some((id, Instant::now()));
         }
         true
     }
@@ -250,10 +339,12 @@ impl Demo {
             .start
             .map(|(id, at)| (id, at.elapsed().as_secs_f32() / 1.32))
             .unwrap_or((0, 1.));
-        if t >= 1. || !opt.style.effects {
+        let repeat = matches!(kind, 2 | 16 | 17 | 27) && opt.style.effects;
+        let t = if repeat { t % 1.45 } else { t };
+        if (!repeat && t >= 1.) || !opt.style.effects {
             self.start = None;
         }
-        let playing = self.start.is_some();
+        let playing = self.start.is_some() && t < 1.;
         let k = if playing { kind } else { 0 };
         let amp = if playing {
             (t * std::f32::consts::PI).sin().powi(2)
@@ -268,7 +359,7 @@ impl Demo {
                 .into();
         }
         let pitch = 54.;
-        let mid = 478. + if k == 18 { (1. - t) * swing * 58. } else { 0. };
+        let mid = 478. + if k == 18 { (1. - t) * swing * 54. } else { 0. };
         let width = n as f32 * pitch + 22.;
         let s = c.s;
         let shrink = if k == 1 { (amp * 1.6).min(1.) } else { 0. };
@@ -371,14 +462,14 @@ impl Demo {
                 }
             }
         }
-        playing
+        self.start.is_some()
     }
 }
 
 impl Manager {
     // Repaint only the preview strip; keep the rest of the settings window cached.
     pub unsafe fn demo_frame(&mut self, opt: &Options, paths: &[String], icons: &[AppIcon]) {
-        if self.tab != 5 || IsWindowVisible(self.h) == 0 {
+        if !matches!(self.tab, 5 | 7) || IsWindowVisible(self.h) == 0 {
             return;
         }
         let Some(p) = self.demo.backdrop.clone() else {
@@ -395,7 +486,9 @@ impl Manager {
             labels: vec![],
             zones: vec![],
         };
-        if self.demo.draw(&mut c, opt, paths, icons) {
+        if self.tab == 7 {
+            self.demo.guide_draw(&mut c, opt, icons);
+        } else if self.demo.draw(&mut c, opt, paths, icons) {
             SetTimer(self.h, 81, 16, None);
         }
         let b = c.finish();
@@ -418,6 +511,9 @@ fn preview_switches() {
     assert!(d.start.is_some());
     assert!(d.pointer(Some((400, 105))));
     assert!(d.start.is_none());
+    assert!(d.pointer(None));
+    assert!(d.start.is_some());
+    assert!(d.pointer(Some((410, 105))));
     opt.style.effects = false;
     d.play(16, &opt);
     assert!(d.start.is_none());

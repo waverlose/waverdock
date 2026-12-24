@@ -226,6 +226,8 @@ impl Manager {
             from.left = dest.left;
             from.width = dest.width;
         }
+        self.demo = Default::default();
+        KillTimer(self.h, 81);
         self.tab = tab;
         let side = from.top != Indicator::target(tab).top;
         self.glide = None;

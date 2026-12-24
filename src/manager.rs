@@ -81,7 +81,7 @@ struct Canvas {
     down: Option<Action>,
     p: Pixmap,
     s: f32,
-    labels: Vec<(i32, i32, i32, i32, RGB, bool, String)>,
+    labels: Vec<(i32, i32, i32, i32, RGB, bool, String, bool)>,
     zones: Vec<(i32, i32, i32, i32, Action)>,
 }
 impl Canvas {
@@ -109,6 +109,7 @@ impl Canvas {
             self.style.theme.palette(color),
             bold,
             lang::tr(t).to_string(),
+            false,
         ))
     }
     fn zone(&mut self, x: i32, y: i32, a: i32, b: i32, id: Action) {
@@ -148,7 +149,7 @@ impl Canvas {
         SetTextColor(mask.dc, 0xffffff);
         let dst = std::slice::from_raw_parts_mut(b.data, self.p.data().len());
         let mut family = "HarmonyOS Sans SC";
-        for (x, y, a, size, col, bold, t) in self.labels.drain(..) {
+        for (x, y, a, size, col, bold, t, center) in self.labels.drain(..) {
             let (left, top, span) = (px(x), px(y - 16), px(a));
             let mut r = RECT {
                 left: 0,
@@ -193,7 +194,11 @@ impl Canvas {
                 w(&t).as_ptr(),
                 -1,
                 &mut r,
-                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                DT_SINGLELINE
+                    | DT_VCENTER
+                    | DT_END_ELLIPSIS
+                    | DT_NOPREFIX
+                    | if center { DT_CENTER } else { 0 },
             );
             GdiFlush();
             SelectObject(mask.dc, old);
@@ -447,7 +452,7 @@ impl Manager {
             self.gallery.stop();
             KillTimer(self.h, 79);
         }
-        if self.tab != 5 {
+        if !matches!(self.tab, 5 | 7) {
             self.demo = Default::default();
             KillTimer(self.h, 81);
         }
@@ -633,6 +638,10 @@ impl Manager {
             c.settings(opt, self.startup, self.edit.as_ref());
         } else if self.tab == 6 || self.tab == 7 {
             c.info(self.tab == 7, opt, icons);
+            if self.tab == 7 {
+                self.demo.reset_cache();
+                self.demo.guide_draw(&mut c, opt, icons);
+            }
         } else {
             self.scroll = self.scroll.clamp(0., Self::limit(paths.len()));
             c.small(656, 42, "添加项目", Add, true);
