@@ -1937,6 +1937,7 @@ unsafe fn run() {
                         },
                         slots[t].0,
                         s,
+                        true,
                     );
                 }
                 if let Some(i) = label {
@@ -1955,7 +1956,7 @@ unsafe fn run() {
                             &name
                         }
                     };
-                    dock_caption(&axis, &mut p, display, slots[i].0, s);
+                    dock_caption(&axis, &mut p, display, slots[i].0, s, false);
                 }
                 if fold > 0. {
                     for c in p.data_mut() {
@@ -2176,9 +2177,16 @@ fn ease(v: &mut f32, goal: f32, k: f32) -> bool {
     true
 }
 
-unsafe fn dock_caption(axis: &dock::Axis, p: &mut Pixmap, label: &str, center: f32, s: f32) {
+unsafe fn dock_caption(
+    axis: &dock::Axis,
+    p: &mut Pixmap,
+    label: &str,
+    center: f32,
+    s: f32,
+    action: bool,
+) {
     if !axis.edge.side() {
-        return caption(p, label, center, s);
+        return caption(p, label, center, s, action);
     }
     let w = (203. * s).floor() as u32;
     let h = (30. * s).ceil() as u32 + 2;
@@ -2186,7 +2194,7 @@ unsafe fn dock_caption(axis: &dock::Axis, p: &mut Pixmap, label: &str, center: f
         return;
     }
     let mut tip = Pixmap::new(w, h).unwrap();
-    caption(&mut tip, label, 101.5, s);
+    caption(&mut tip, label, 101.5, s, action);
     let x = if axis.edge == dock::Edge::Left {
         p.width() - w
     } else {
@@ -2204,7 +2212,7 @@ unsafe fn dock_caption(axis: &dock::Axis, p: &mut Pixmap, label: &str, center: f
 }
 // Rasterize a single line into a luminance mask so ClearType does not
 // leave colored edges on the per-pixel alpha surface.
-unsafe fn caption(p: &mut Pixmap, label: &str, center: f32, s: f32) {
+unsafe fn caption(p: &mut Pixmap, label: &str, center: f32, s: f32, action: bool) {
     let width = p.width() as i32;
     let height = (27. * s).ceil() as i32;
     let b = Bitmap::new(width, height);
@@ -2250,15 +2258,17 @@ unsafe fn caption(p: &mut Pixmap, label: &str, center: f32, s: f32) {
     GdiFlush();
     SelectObject(b.dc, old);
     DeleteObject(font);
-    panel(
-        p,
-        left as _,
-        1.,
-        a as _,
-        height as f32,
-        9. * s,
-        [29, 33, 41, 255],
-    );
+    if action {
+        panel(
+            p,
+            left as _,
+            1.,
+            a as _,
+            height as f32,
+            9. * s,
+            [29, 33, 41, 255],
+        );
+    }
     let mask = std::slice::from_raw_parts(b.data, (width * height * 4) as usize);
     for (dst, src) in p.data_mut()[width as usize * 4..]
         .chunks_exact_mut(4)
@@ -2269,7 +2279,7 @@ unsafe fn caption(p: &mut Pixmap, label: &str, center: f32, s: f32) {
             for c in &mut dst[..3] {
                 *c = (((*c as u32) * (255 - m) + m * 249) / 255) as u8;
             }
-            dst[3] = 255;
+            dst[3] = (m + (dst[3] as u32 * (255 - m) + 127) / 255) as u8;
         }
     }
 }
@@ -2277,6 +2287,15 @@ unsafe fn caption(p: &mut Pixmap, label: &str, center: f32, s: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plain_caption() {
+        let mut p = Pixmap::new(240, 36).unwrap();
+        unsafe {
+            caption(&mut p, "WaverDock", 120., 1., false);
+        }
+        assert!(p.pixels().iter().any(|v| v.alpha() > 0));
+        assert!(p.pixels().iter().all(|v| v.red().abs_diff(v.alpha()) <= 6));
+    }
     #[test]
     fn falloff() {
         assert_eq!(wave(103., 1), 1.);

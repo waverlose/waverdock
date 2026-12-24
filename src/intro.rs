@@ -437,8 +437,7 @@ impl Demo {
                     .get(target)
                     .map(|p| apps::title(p))
                     .unwrap_or_else(|| "WaverDock".to_string());
-                c.raw_rect(centre as i32 - 63, 77, 126, 24, 8, [22, 22, 24, 220]);
-                c.text(centre as i32 - 53, 89, 110, 12, WHITE, false, &name);
+                c.centered(centre as i32 - 100, 89, 200, 12, WHITE, false, &name);
             } else if playing {
                 c.raw_rect(x as i32 - 5, y as i32 - 5, 10, 10, 5, [255, 255, 255, 215]);
             }
