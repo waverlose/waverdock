@@ -179,9 +179,13 @@ impl Editor {
         }
         let text = if self.selection.is_none() {
             format!(
-                "{} × {}    单击截窗口 · 拖动框选 · Esc 退出",
+                "{} × {}    {}",
                 width(r),
-                height(r)
+                height(r),
+                crate::lang::pick(
+                    "单击截窗口 · 拖动框选 · Esc 退出",
+                    "Click window · Drag area · Esc"
+                )
             )
         } else {
             format!("{} × {}", width(r), height(r))
@@ -387,7 +391,14 @@ impl Editor {
             };
             let q = rect(x, y, len, u * 3 / 4);
             rounded(dc, q, 4, 0x292626);
-            label(dc, q, TOOLS[id], u * 35 / 100, 0xffffff, DT_CENTER);
+            label(
+                dc,
+                q,
+                crate::lang::tr(TOOLS[id]),
+                u * 35 / 100,
+                0xffffff,
+                DT_CENTER,
+            );
         }
     }
 }

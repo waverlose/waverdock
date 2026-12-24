@@ -47,9 +47,9 @@ pub unsafe fn menu(h: HWND) -> i32 {
     if m.is_null() {
         return 0;
     }
-    AppendMenuW(m, MF_STRING, 1, w("打开 WaverDock").as_ptr());
+    AppendMenuW(m, MF_STRING, 1, w(lang::tr("打开 WaverDock")).as_ptr());
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    AppendMenuW(m, MF_STRING, 2, w("退出 WaverDock").as_ptr());
+    AppendMenuW(m, MF_STRING, 2, w(lang::tr("退出 WaverDock")).as_ptr());
     let mut pt = zeroed();
     GetCursorPos(&mut pt);
     SetForegroundWindow(h);

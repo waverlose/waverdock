@@ -85,14 +85,14 @@ pub unsafe fn browse(parent: HWND, folder: bool) -> windows::core::Result<String
             },
     )?;
     dlg.SetTitle(PCWSTR(
-        w(if folder {
+        w(lang::tr(if folder {
             "选择文件夹"
         } else {
             "选择文件或快捷方式"
-        })
+        }))
         .as_ptr(),
     ))?;
-    dlg.SetOkButtonLabel(PCWSTR(w("添加").as_ptr()))?;
+    dlg.SetOkButtonLabel(PCWSTR(w(lang::tr("添加")).as_ptr()))?;
     dlg.Show(Some(windows::Win32::Foundation::HWND(parent)))?;
     let raw = dlg.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
     let path = raw.to_string();

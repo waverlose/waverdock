@@ -175,6 +175,7 @@ impl Indicator {
         let top = match tab {
             3 => 126,
             2 => 169,
+            6 | 7 => 212,
             _ => 83,
         };
         let (_, _, left, width) = TABS.iter().copied().find(|t| t.0 == tab).unwrap_or(TABS[0]);
@@ -220,7 +221,7 @@ impl Manager {
             return;
         }
         let mut from = self.indicator(effects);
-        if matches!(self.tab, 2 | 3) || from.top != Indicator::target(tab).top {
+        if matches!(self.tab, 2 | 3 | 6 | 7) || from.top != Indicator::target(tab).top {
             let dest = Indicator::target(tab);
             from.left = dest.left;
             from.width = dest.width;
@@ -273,7 +274,7 @@ impl Manager {
         let s = self.s;
         // Keep the same physical pixel origin as the full window at fractional DPI.
         let [x, y, right, bottom] = if side {
-            [19, 80, 191, 209]
+            [19, 80, 191, 252]
         } else {
             [221, 23, 579, 62]
         };

@@ -291,6 +291,10 @@ impl Memo {
         }
         Ok(result)
     }
+    pub unsafe fn refresh_language(&mut self, style: Style) {
+        self.applied = None;
+        self.sync_style(style);
+    }
     pub unsafe fn sync_style(&mut self, style: Style) {
         let key = (style.theme, style.frost, style.opacity());
         if self.applied == Some(key) {

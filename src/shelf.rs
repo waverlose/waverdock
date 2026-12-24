@@ -149,7 +149,7 @@ impl Shelf {
                 12,
                 SUB,
                 false,
-                &format!("{} 个", self.paths.len()),
+                &format!("{}{}", self.paths.len(), lang::pick(" 个", "")),
             );
         }
         if self.paths.is_empty() {

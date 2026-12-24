@@ -5,11 +5,13 @@ mod dock;
 mod flight;
 mod history;
 mod icons;
+mod lang;
 mod memo;
 mod metrics;
 mod shell_drop;
 mod shortcuts;
 mod tray;
+mod update;
 mod widgets;
 use apps::Folder;
 use icons::{icon, AppIcon};
@@ -30,7 +32,12 @@ fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 unsafe fn alert(s: &str) {
-    MessageBoxW(null_mut(), w(s).as_ptr(), w("WaverDock").as_ptr(), MB_OK);
+    MessageBoxW(
+        null_mut(),
+        w(lang::tr(s)).as_ptr(),
+        w("WaverDock").as_ptr(),
+        MB_OK,
+    );
 }
 struct Bitmap {
     dc: HDC,
@@ -247,6 +254,7 @@ unsafe fn run() {
         .ok()
         .and_then(|v| serde_json::from_slice(&v).ok())
         .unwrap_or_default();
+    lang::set(opt.english);
     paths.retain(|p| p != "waverdock://capture");
     let mut icons: Vec<_> = paths.iter().map(|s| apps::artwork(s)).collect();
     if opt.topmost && !set_topmost(h, true) {
@@ -293,7 +301,8 @@ unsafe fn run() {
                     .push(manager::overflow_icon(icons.len() - opt.running.limit));
             }
         }
-        for page in [1, 2] {
+        opt.shot.history = false;
+        for page in [1, 2, 6, 7, 5, 0, 3] {
             gui.tab = page;
             gui.draw(&opt, &paths, &icons, true);
         }
@@ -340,6 +349,9 @@ unsafe fn run() {
     }
     if !smoke {
         gui.conflict = !snip::bind(h, &opt.shot);
+    }
+    if !smoke && !opt.guide_seen {
+        gui.tab = 7;
     }
     gui.draw(&opt, &paths, &icons, preview);
     if !smoke && !background {
@@ -854,6 +866,18 @@ unsafe fn run() {
                 continue;
             }
             let (mx, my) = gui.point(msg.lParam);
+            if msg.message == WM_TIMER && msg.wParam == 81 {
+                KillTimer(gui.h, 81);
+                gui.demo_frame(&opt, &paths, &icons);
+            }
+            if gui.tab == 5 && matches!(msg.message, WM_MOUSEMOVE | 0x02A3) {
+                if gui
+                    .demo
+                    .pointer((msg.message == WM_MOUSEMOVE && opt.style.effects).then_some((mx, my)))
+                {
+                    gui.demo_frame(&opt, &paths, &icons);
+                }
+            }
             if msg.message == WM_TIMER && msg.wParam == 79 {
                 KillTimer(gui.h, 79);
                 if gui.tab == 4 && IsWindowVisible(gui.h) != 0 && IsIconic(gui.h) == 0 {
@@ -1083,7 +1107,36 @@ unsafe fn run() {
                                 save = true;
                             }
 
+                            Language => {
+                                opt.english = !opt.english;
+                                lang::set(opt.english);
+                                if let Some(note) = memo.as_mut() {
+                                    note.refresh_language(opt.style);
+                                }
+                                last_flags = None;
+                                audio_panel = None;
+                                edited = true;
+                            }
+                            Guide => {
+                                gui.navigate(7, false);
+                            }
+                            Start(begin) => {
+                                opt.guide_seen = true;
+                                gui.navigate(if begin { 1 } else { 0 }, opt.style.effects);
+                                edited = true;
+                            }
+                            Update => {
+                                if memo.as_ref().is_none_or(|m| m.can_close())
+                                    && update::select(gui.h)
+                                {
+                                    break;
+                                }
+                            }
                             Tab(tab) => {
+                                if gui.tab == 7 {
+                                    opt.guide_seen = true;
+                                    save = true;
+                                }
                                 if tab == 3 && opt.shot.history {
                                     gui.history.refresh(gui.h);
                                 } else if tab != 3 {
@@ -1194,6 +1247,9 @@ unsafe fn run() {
                                         }
                                     }
                                     _ => (),
+                                }
+                                if gui.tab == 5 {
+                                    gui.demo.play(i, &opt);
                                 }
                                 edited = true;
                             }
@@ -2072,6 +2128,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Options {
+    english: bool,
+    guide_seen: bool,
     running: apps::Preferences,
     look: dock::Look,
     #[serde(default, deserialize_with = "widget_flags")]
@@ -2169,7 +2227,7 @@ unsafe fn caption(p: &mut Pixmap, label: &str, center: f32, s: f32) {
     let old = SelectObject(b.dc, font);
     SetTextColor(b.dc, 0xffffff);
     SetBkMode(b.dc, 1);
-    let t = w(label);
+    let t = w(lang::tr(label));
     let mut extent: SIZE = zeroed();
     GetTextExtentPoint32W(b.dc, t.as_ptr(), (t.len() - 1) as _, &mut extent);
     let pad = (10. * s) as i32;

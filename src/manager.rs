@@ -1,3 +1,5 @@
+#[path = "intro.rs"]
+mod intro;
 use super::*;
 #[path = "volume_panel.rs"]
 mod volume_panel;
@@ -42,6 +44,10 @@ pub enum Action {
     Choose(Theme),
 
     Minimize,
+    Language,
+    Start(bool),
+    Guide,
+    Update,
 
     RecordKey,
     LiveLimit(usize),
@@ -102,7 +108,7 @@ impl Canvas {
             size,
             self.style.theme.palette(color),
             bold,
-            t.to_string(),
+            lang::tr(t).to_string(),
         ))
     }
     fn zone(&mut self, x: i32, y: i32, a: i32, b: i32, id: Action) {
@@ -236,6 +242,7 @@ unsafe extern "system" fn handler(h: HWND, m: u32, a: usize, b: isize) -> isize 
     DefWindowProcW(h, m, a, b)
 }
 pub struct Manager {
+    pub demo: intro::Demo,
     pub menu: Option<AddMenu>,
     pub gallery: gallery::Gallery,
     pub history: history::History,
@@ -332,6 +339,7 @@ impl Manager {
             surface_size: (0, 0),
             h,
             tab: 0,
+            demo: Default::default(),
             menu: None,
             startup: false,
             running_icons: Vec::new(),
@@ -439,9 +447,21 @@ impl Manager {
             self.gallery.stop();
             KillTimer(self.h, 79);
         }
+        if self.tab != 5 {
+            self.demo = Default::default();
+            KillTimer(self.h, 81);
+        }
         if matches!(self.tab, 0 | 5) {
             c.small(656, 42, "恢复默认", Reset, false);
-            c.wallpaper(opt, icons);
+            if self.tab == 5 {
+                self.demo.reset_cache();
+                c.wallpaper(opt, icons, true);
+                if self.demo.draw(&mut c, opt, paths, icons) && !preview {
+                    SetTimer(self.h, 81, 16, None);
+                }
+            } else {
+                c.wallpaper(opt, icons, false);
+            }
             if self.tab == 0 {
                 c.group(184, 92);
                 c.text(241, 210, 150, 14, INK, false, "底座样式");
@@ -568,6 +588,7 @@ impl Manager {
             } else {
                 shot.label()
             };
+            let key = lang::tr(&key).to_owned();
             let width = key
                 .chars()
                 .map(|ch| if ch.is_ascii() { 7 } else { 14 })
@@ -608,7 +629,10 @@ impl Manager {
             }
         } else if self.tab == 2 {
             c.small(656, 42, "恢复默认", Reset, false);
+            c.language();
             c.settings(opt, self.startup, self.edit.as_ref());
+        } else if self.tab == 6 || self.tab == 7 {
+            c.info(self.tab == 7, opt, icons);
         } else {
             self.scroll = self.scroll.clamp(0., Self::limit(paths.len()));
             c.small(656, 42, "添加项目", Add, true);
@@ -642,7 +666,15 @@ impl Manager {
                 } else if c.hot == Some(id) {
                     c.rect(x, 481, 46, 24, 7, [130, 130, 145, 43]);
                 }
-                c.text(x + 11, 493, 35, 12, INK, false, &format!("{limit} 个"));
+                c.text(
+                    x + 11,
+                    493,
+                    35,
+                    12,
+                    INK,
+                    false,
+                    &format!("{}{}", limit, lang::pick(" 个", "")),
+                );
                 c.zone(x, 478, 46, 30, id);
             }
             if opt.running.enabled {
@@ -711,7 +743,7 @@ impl Manager {
                     let title = apps::title(path);
                     let summary = folder
                         .as_ref()
-                        .map(|f| format!("应用文件夹 · {} 个项目", f.apps.len()));
+                        .map(|f| format!("{} · {}", lang::tr("应用文件夹"), f.apps.len()));
                     c.text(289, y - 10, 272, 14, INK, true, &title);
                     c.text(
                         289,
@@ -749,12 +781,12 @@ impl Manager {
                         }
                     }
                     if folder.is_some() {
-                        c.text(684, y, 38, 13, INK, false, "管理");
+                        c.text(678, y, 48, 13, INK, false, "管理");
                         c.zone(282, y - 22, 284, 44, OpenFolder(i));
                         c.zone(674, y - 17, 52, 34, OpenFolder(i));
                         continue;
                     }
-                    c.text(684, y, 38, 13, [208, 51, 48, 255], false, "移除");
+                    c.text(678, y, 48, 13, [208, 51, 48, 255], false, "移除");
                     c.zone(674, y - 17, 52, 34, Remove(i));
                 }
             }
@@ -843,6 +875,8 @@ impl Manager {
             let _ = c.p.save_png(match self.tab {
                 4 => "widgets.png",
                 5 => "behavior.png",
+                6 => "about.png",
+                7 => "guide.png",
                 3 => "capture.png",
                 2 => match opt.style.theme {
                     Theme::White => "settings.png",
@@ -982,6 +1016,20 @@ mod tests {
             let mut paths = vec!["test".to_string(); 7];
             g.draw(&Options::default(), &paths, &icons, false);
             let mut sample = Options::default();
+            for english in [true, false] {
+                lang::set(english);
+                g.tab = 7;
+                g.draw(&sample, &paths, &icons, false);
+                assert!(g.hit(607, 42) == Some(Language));
+                assert!(g.hit(675, 492) == Some(Start(true)));
+                assert!(g.hit(577, 297) == Some(DockEdge(dock::Edge::Right)));
+                g.tab = 6;
+                g.draw(&sample, &paths, &icons, false);
+                assert!(g.hit(620, 311) == Some(Update));
+                assert!(g.hit(620, 471) == Some(Guide));
+            }
+            g.tab = 0;
+            g.draw(&sample, &paths, &icons, false);
             g.begin_number(1, &sample);
             for key in [52, 105] {
                 assert!(!g.number_key(key, &mut sample));
@@ -1012,7 +1060,7 @@ mod tests {
             assert!(!g.release_button(Some(Minimize)));
             assert!(g.hit(42, H - 82).is_none());
             assert!(g.hit(80, 187) == Some(Tab(2)));
-            assert!(g.hit(80, 230).is_none());
+            assert!(g.hit(80, 230) == Some(Tab(6)));
             for (x, id) in [(275, 0), (375, 5), (450, 4), (528, 1)] {
                 assert!(g.hit(x, 42) == Some(Tab(id)));
             }

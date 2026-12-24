@@ -232,7 +232,7 @@ fn tile(kind: Kind, theme: manager::Theme, label: &str, values: metrics::Values)
             };
             DrawTextW(
                 b.dc,
-                w(t).as_ptr(),
+                w(lang::tr(t)).as_ptr(),
                 -1,
                 &mut r,
                 DT_SINGLELINE | DT_VCENTER | align,

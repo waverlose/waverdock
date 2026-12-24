@@ -86,8 +86,8 @@ fn main() {
         out.join("app.rc"),
         r#"1 ICON "WaverDock.ico"
 1 VERSIONINFO
-FILEVERSION 0,15,3,0
-PRODUCTVERSION 0,15,3,0
+FILEVERSION 0,16,0,0
+PRODUCTVERSION 0,16,0,0
 BEGIN
  BLOCK "StringFileInfo"
  BEGIN
@@ -96,8 +96,8 @@ BEGIN
    VALUE "FileDescription", "WaverDock\0"
    VALUE "ProductName", "WaverDock\0"
    VALUE "OriginalFilename", "WaverDock.exe\0"
-   VALUE "FileVersion", "0.15.3\0"
-   VALUE "ProductVersion", "0.15.3\0"
+   VALUE "FileVersion", "0.16.0\0"
+   VALUE "ProductVersion", "0.16.0\0"
   END
  END
  BLOCK "VarFileInfo"

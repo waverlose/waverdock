@@ -276,9 +276,17 @@ impl Canvas {
                 [64, 66, 90, 15]
             },
         );
-        self.text(85, H - 43, 70, 13, SUB, false, "最小化");
+        self.text(
+            if lang::english() { 75 } else { 85 },
+            H - 43,
+            70,
+            13,
+            SUB,
+            false,
+            "最小化",
+        );
         self.zone(29, H - 59, 152, 32, Minimize);
-        if matches!(tab, 2 | 3) {
+        if matches!(tab, 2 | 3 | 6 | 7) {
             self.text(
                 225,
                 42,
@@ -286,7 +294,12 @@ impl Canvas {
                 19,
                 INK,
                 true,
-                if tab == 2 { "设置" } else { "截图" },
+                match tab {
+                    2 => "设置",
+                    6 => "关于",
+                    7 => lang::pick("快速开始", "Quick start"),
+                    _ => "截图",
+                },
             );
         } else {
             self.top_strip(tab, mark);
@@ -302,9 +315,9 @@ impl Canvas {
             9. * self.s,
             self.style.theme.palette(BLUE),
         );
-        for (i, t) in ["外观", "截图", "设置"].iter().enumerate() {
+        for (i, t) in ["外观", "截图", "设置", "关于"].iter().enumerate() {
             let y = 101 + i as i32 * 43;
-            let page = [0, 3, 2][i];
+            let page = [0, 3, 2, 6][i];
             let active = (mark.top..mark.top + mark.height).contains(&(y as f32));
             self.zone(22, y - 18, 166, 36, Tab(page));
             self.text(
@@ -336,7 +349,13 @@ impl Canvas {
         for (id, title, x, width) in TABS {
             let active = tab == id;
             self.zone(x, 29, width, 27, Tab(id));
-            let inset = (width - title.chars().count() as i32 * 13) / 2;
+            let inset = (width
+                - if lang::english() {
+                    lang::tr(title).len() as i32 * 7
+                } else {
+                    title.chars().count() as i32 * 13
+                })
+                / 2;
             self.text(
                 x + inset,
                 42,
@@ -348,7 +367,7 @@ impl Canvas {
             );
         }
     }
-    pub(super) fn wallpaper(&mut self, opt: &Options, icons: &[AppIcon]) {
+    pub(super) fn wallpaper(&mut self, opt: &Options, icons: &[AppIcon], only_bg: bool) {
         let mut bg = Pixmap::new(508, 146).unwrap();
         let mut path = PathBuilder::new();
         path.push_rect(tiny_skia::Rect::from_xywh(0., 0., 508., 146.).unwrap());
@@ -455,6 +474,9 @@ impl Canvas {
             Transform::from_row(s, 0., 0., s * 98. / 146., 224. * s, 73. * s),
             Some(&mask),
         );
+        if only_bg {
+            return;
+        }
         let n = icons.len().min(8) as i32;
         if n == 0 {
             self.text(362, 122, 270, 14, WHITE, true, "在「固定应用」中添加项目");
