@@ -60,6 +60,12 @@ pub unsafe fn menu(h: HWND) -> i32 {
         return 0;
     }
     AppendMenuW(m, MF_STRING, 1, w(lang::tr("打开 WaverDock")).as_ptr());
+    AppendMenuW(
+        m,
+        MF_STRING,
+        3,
+        w(lang::pick("兼容模式打开界面", "Open in compatibility mode")).as_ptr(),
+    );
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     AppendMenuW(m, MF_STRING, 2, w(lang::tr("退出 WaverDock")).as_ptr());
     let mut pt = zeroed();

@@ -268,6 +268,7 @@ pub struct Manager {
     motion: wordmark::Motion,
     signature: wordmark::SignatureArt,
     layer: HWND,
+    direct_only: bool,
     pub(crate) glass: Option<frost::Frost>,
     surface_size: (i32, i32),
     glass_bounds: Option<(i32, i32, u32)>,
@@ -303,7 +304,7 @@ impl Manager {
             .min((work.bottom - work.top) as f32 / (H + 20) as f32)
             .min((work.right - work.left) as f32 / (W + 20) as f32);
         let h = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP | WS_EX_ACCEPTFILES | WS_EX_APPWINDOW,
+            WS_EX_LAYERED | WS_EX_ACCEPTFILES | WS_EX_APPWINDOW,
             class.as_ptr(),
             w("WaverDock  ·  管理中心").as_ptr(),
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
@@ -317,39 +318,10 @@ impl Manager {
             null(),
         );
 
-        let layer = if h.is_null() {
-            null_mut()
-        } else {
-            CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
-                w("STATIC").as_ptr(),
-                null(),
-                WS_CHILD | WS_VISIBLE,
-                0,
-                0,
-                1,
-                1,
-                h,
-                null_mut(),
-                wc.hInstance,
-                null(),
-            )
-        };
-        let glass = if layer.is_null() {
-            None
-        } else {
-            frost::Frost::new(h).ok()
-        };
-        if layer.is_null() && !h.is_null() {
-            SetWindowLongW(
-                h,
-                GWL_EXSTYLE,
-                (WS_EX_LAYERED | WS_EX_ACCEPTFILES | WS_EX_APPWINDOW) as i32,
-            );
-        }
         Self {
-            glass,
-            layer: if layer.is_null() { h } else { layer },
+            glass: None,
+            layer: h,
+            direct_only: false,
             surface_size: (0, 0),
             h,
             tab: 0,
@@ -419,17 +391,127 @@ impl Manager {
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
     }
-    pub unsafe fn refresh_backdrop(&self) {
-        KillTimer(self.h, 78);
-        if self.glass_bounds.is_some() && IsWindowVisible(self.h) != 0 {
-            if let Some(glass) = &self.glass {
-                let _ = glass.update(self.h, self.s, true);
-            }
+    // Normal windows present directly, like the dock. Only the native
+    // backdrop needs a composition target under a separate layered child.
+    unsafe fn set_surface(&self, native: bool) {
+        let flags = GetWindowLongW(self.h, GWL_EXSTYLE) as u32;
+        let flags = (flags & !(WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP))
+            | if native {
+                WS_EX_NOREDIRECTIONBITMAP
+            } else {
+                WS_EX_LAYERED
+            };
+        SetWindowLongW(self.h, GWL_EXSTYLE, flags as i32);
+        SetWindowPos(
+            self.h,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+    unsafe fn enable_backdrop(&mut self) {
+        if self.direct_only || self.layer != self.h {
+            return;
+        }
+        self.set_surface(true);
+        let child = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            w("STATIC").as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            1,
+            1,
+            self.h,
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if !child.is_null() {
+            self.layer = child;
+            self.glass = frost::Frost::new(self.h).ok();
+        }
+        if self.glass.is_none() {
+            self.compatible();
         }
     }
-    pub unsafe fn show(&self) {
+    pub unsafe fn compatible(&mut self) {
+        self.direct_only = true;
+        self.glass = None;
+        if self.layer != self.h {
+            if IsChild(self.h, self.layer) != 0 {
+                DestroyWindow(self.layer);
+            }
+            self.layer = self.h;
+        }
+        self.glass_bounds = None;
+        SetWindowRgn(self.h, null_mut(), 1);
+        self.set_surface(false);
+        self.motion.present(self.h);
+    }
+    pub unsafe fn refresh_backdrop(&mut self) {
+        KillTimer(self.h, 78);
+        if IsWindowVisible(self.h) == 0 || IsIconic(self.h) != 0 {
+            return;
+        }
+        let failed = self.glass_bounds.is_some()
+            && self
+                .glass
+                .as_ref()
+                .is_some_and(|g| g.update(self.h, self.s, true).is_err());
+        // Re-submit the cached pixels after the host actually becomes visible.
+        if failed || (!self.motion.present(self.layer) && self.layer != self.h) {
+            self.compatible();
+        }
+    }
+    pub unsafe fn ensure_visible(&mut self, force: bool) {
+        let mut r: RECT = zeroed();
+        if GetWindowRect(self.h, &mut r) == 0 {
+            return;
+        }
+        let title = RECT {
+            left: r.left + 16,
+            top: r.top + 12,
+            right: r.right - 16,
+            bottom: r.top + 48,
+        };
+        if !force && !MonitorFromRect(&title, MONITOR_DEFAULTTONULL).is_null() {
+            return;
+        }
+        let mut work: RECT = zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as _, 0) == 0 {
+            return;
+        }
+        let (w, h) = (work.right - work.left, work.bottom - work.top);
+        if w < 1 || h < 1 {
+            return;
+        }
+        self.base = (GetDpiForSystem() as f32 / 96.)
+            .min(w as f32 / (W + 20) as f32)
+            .min(h as f32 / (H + 20) as f32);
+        self.s = self.base;
+        SetWindowPos(
+            self.h,
+            null_mut(),
+            work.left + (w - (W as f32 * self.s) as i32) / 2,
+            work.top + (h - (H as f32 * self.s) as i32) / 2,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    pub unsafe fn show(&mut self) {
         ShowWindow(self.h, SW_RESTORE);
+        if IsWindowVisible(self.h) == 0 {
+            ShowWindow(self.h, SW_SHOW);
+        }
+        self.ensure_visible(false);
         SetForegroundWindow(self.h);
+        SetTimer(self.h, 78, 64, None);
     }
     pub unsafe fn draw(
         &mut self,
@@ -852,8 +934,11 @@ impl Manager {
             );
             self.surface_size = (size.cx, size.cy);
         }
+        if opt.style.frost && !preview {
+            self.enable_backdrop();
+        }
         self.signature_frame(&b, size, s, opt.style, preview);
-        self.motion.install(
+        let presented = self.motion.install(
             self.h,
             self.layer,
             b,
@@ -864,6 +949,17 @@ impl Manager {
                 ..opt.style
             },
         );
+        if !presented {
+            if self.layer != self.h {
+                self.compatible();
+            } else {
+                // Reset a stale layered surface, e.g. after a display driver reset.
+                let flags = GetWindowLongW(self.h, GWL_EXSTYLE);
+                SetWindowLongW(self.h, GWL_EXSTYLE, flags & !(WS_EX_LAYERED as i32));
+                self.set_surface(false);
+                self.motion.present(self.h);
+            }
+        }
         let bounds = opt.style.frost.then_some((size.cx, size.cy, s.to_bits()));
         if bounds != self.glass_bounds {
             if bounds.is_some() {
@@ -873,12 +969,14 @@ impl Manager {
             } else {
                 SetWindowRgn(self.h, null_mut(), 1);
             }
-            if let Some(glass) = self.glass.as_ref() {
-                if glass.update(self.h, s, bounds.is_some()).is_err() {
-                    self.glass = None;
-                }
-            }
             self.glass_bounds = bounds;
+            if self
+                .glass
+                .as_ref()
+                .is_some_and(|g| g.update(self.h, s, bounds.is_some()).is_err())
+            {
+                self.compatible();
+            }
         }
         if self.glide.is_some() {
             self.request_frame();
@@ -978,6 +1076,52 @@ mod tests {
         let opt: Options = serde_json::from_str(r#"{"light":true,"backdrop":false}"#).unwrap();
         assert!(!opt.backdrop && !opt.topmost);
         assert_eq!(opt.layout.values(), [100, 50, 100, 20]);
+    }
+    #[test]
+    fn manager_recovers_after_hidden_frame_and_lost_child() {
+        unsafe {
+            let mut g = Manager::new(
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1280,
+                    bottom: 800,
+                },
+                true,
+            );
+            let mut opt = Options::default();
+            g.draw(&opt, &[], &[], false);
+            assert_eq!(g.layer, g.h);
+            assert!(g.motion.present(g.h));
+            g.release_layers();
+            assert!(!g.motion.present(g.h));
+            g.draw(&opt, &[], &[], false);
+            assert!(g.motion.present(g.h));
+            opt.style.frost = true;
+            g.draw(&opt, &[], &[], false);
+            if g.layer != g.h {
+                assert_ne!(DestroyWindow(g.layer), 0);
+            }
+            g.draw(&opt, &[], &[], false);
+            assert_eq!(g.layer, g.h);
+            assert!(g.direct_only && g.motion.present(g.h));
+            assert_eq!(
+                GetWindowLongW(g.h, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP,
+                0
+            );
+            SetWindowPos(
+                g.h,
+                null_mut(),
+                -31000,
+                -31000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            g.ensure_visible(false);
+            assert!(!MonitorFromWindow(g.h, MONITOR_DEFAULTTONULL).is_null());
+            DestroyWindow(g.h);
+        }
     }
     #[test]
     #[ignore]

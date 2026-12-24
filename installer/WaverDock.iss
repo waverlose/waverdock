@@ -24,7 +24,13 @@ SolidCompression=yes
 AppMutex=WaverDock.TestOnly
 CreateUninstallRegKey=no
 UsePreviousAppDir=no
+#else
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
 #endif
+; Close only the matching instance in PrepareToInstall, never kill a process.
+CloseApplications=no
+RestartApplications=no
 
 [Tasks]
 Name: desktopicon; Description: "创建桌面快捷方式"
@@ -108,6 +114,62 @@ UninstallDisplayNameMarkCurrentUser=当前用户
 function DockStopped: Boolean;
 begin
   Result := FindWindowByClassName('DriftDock.v01') = 0;
+end;
+
+function WindowProcess(Wnd: HWND; var Pid: Cardinal): Cardinal;
+  external 'GetWindowThreadProcessId@user32.dll stdcall';
+function OpenDock(Access: Cardinal; Inherit: Boolean; Pid: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function ImageName(Process: THandle; Flags: Cardinal; Path: String; var Length: Cardinal): Boolean;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function WaitDock(Process: THandle; Timeout: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+procedure ReleaseDock(Process: THandle);
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dock: HWND;
+  Pid, CheckPid, N: Cardinal;
+  Process: THandle;
+  Target, Path: String;
+begin
+  Result := '';
+  Target := ExpandConstant('{app}\WaverDock.exe');
+  if not FileExists(Target) then Exit;
+  Dock := FindWindowByClassName('DriftDock.v01');
+  if Dock = 0 then Exit;
+  Result := '请先保存工作并从系统托盘退出 WaverDock，然后重试。';
+  if WindowProcess(Dock, Pid) = 0 then Exit;
+  Process := OpenDock($101000, False, Pid);
+  if Process = 0 then Exit;
+  try
+    N := 32768;
+    SetLength(Path, N);
+    if not ImageName(Process, 0, Path, N) then Exit;
+    SetLength(Path, N);
+    if CompareText(Path, Target) <> 0 then begin
+      Result := '';
+      Exit;
+    end;
+    if FindWindowByClassName('WaverDock.Memo.Host') <> 0 then begin
+      Result := '请先保存并关闭备忘录，再重试升级。';
+      Exit;
+    end;
+    if not WizardSilent then
+      if MsgBox('升级需要退出正在运行的 WaverDock。请先保存贴图等临时内容。' + #13#10 +
+                '设置、固定应用和已保存的备忘录会保留。现在退出并升级吗？',
+                mbConfirmation, MB_YESNO) <> IDYES then Exit;
+    if WindowProcess(Dock, CheckPid) = 0 then begin
+      if WaitDock(Process, 1000) = 0 then Result := '';
+      Exit;
+    end;
+    if CheckPid <> Pid then Exit;
+    PostMessage(Dock, $0010, 0, 0);
+    if WaitDock(Process, 5000) = 0 then Result := '';
+  finally
+    ReleaseDock(Process);
+  end;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

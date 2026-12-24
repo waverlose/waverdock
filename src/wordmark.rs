@@ -210,7 +210,7 @@ impl Frame {
             }
         }
     }
-    unsafe fn present(&self, h: HWND) {
+    unsafe fn present(&self, h: HWND) -> bool {
         let blend = BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
@@ -227,7 +227,7 @@ impl Frame {
             0,
             &blend,
             ULW_ALPHA,
-        );
+        ) != 0
     }
 }
 
@@ -247,14 +247,17 @@ impl Motion {
         size: SIZE,
         s: f32,
         style: Style,
-    ) {
+    ) -> bool {
         if !style.tilt {
             self.stop(h);
         }
         let mut frame = Frame::new(b, size, s, style.theme == Theme::Black);
         frame.paint(self.current);
-        frame.present(layer);
         self.frame = Some(frame);
+        self.present(layer)
+    }
+    pub(super) unsafe fn present(&self, layer: HWND) -> bool {
+        self.frame.as_ref().is_some_and(|f| f.present(layer))
     }
     // Keep the logo's restore buffer in sync with the navigation above it.
     pub(super) unsafe fn patch(

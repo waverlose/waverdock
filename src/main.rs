@@ -187,10 +187,11 @@ unsafe fn run() {
         "DriftDock.v01"
     });
     let background = std::env::args_os().any(|a| a == startup::ARG);
+    let safe_ui = std::env::args_os().any(|a| a == "--safe-ui");
     let previous = FindWindowW(name.as_ptr(), null());
     if !previous.is_null() {
         if !background {
-            PostMessageW(previous, manager::OPEN, 0, 0);
+            PostMessageW(previous, manager::OPEN, safe_ui as usize, 0);
         }
         return;
     }
@@ -291,6 +292,9 @@ unsafe fn run() {
     if gui.h.is_null() {
         alert("管理窗口初始化失败");
         return;
+    }
+    if safe_ui {
+        gui.compatible();
     }
     if quick {
         // Read-only layout preview: no singleton collision, real window scan, hotkeys or tray.
@@ -1401,9 +1405,19 @@ unsafe fn run() {
                         gui_dirty = true;
                     }
                     2 => break,
+                    3 => {
+                        gui.compatible();
+                        gui.ensure_visible(true);
+                        gui.show();
+                        gui_dirty = true;
+                    }
                     _ => {}
                 },
                 manager::OPEN => {
+                    if msg.wParam == 1 {
+                        gui.compatible();
+                        gui.ensure_visible(true);
+                    }
                     gui.show();
                     gui_dirty = true;
                     msg = zeroed();
@@ -1629,7 +1643,13 @@ unsafe fn run() {
                     }
                     DragFinish(d)
                 }
-                event if event == WM_APP + 2 => dirty = true,
+                event if event == WM_APP + 2 => {
+                    dirty = true;
+                    if IsWindowVisible(gui.h) != 0 && IsIconic(gui.h) == 0 {
+                        gui.ensure_visible(false);
+                        gui_dirty = true;
+                    }
+                }
                 _ => (),
             }
         }

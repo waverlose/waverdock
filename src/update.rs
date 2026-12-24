@@ -114,7 +114,17 @@ pub unsafe fn select(h: HWND) -> bool {
     {
         return false;
     }
-    if !shortcuts::open(h, &path) {
+    // Keep upgrades in the current installation, including custom paths.
+    // Pass one argument directly, without shell parsing.
+    let mut setup = std::process::Command::new(&path);
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let mut arg = std::ffi::OsString::from("/DIR=");
+            arg.push(dir);
+            setup.arg(arg);
+        }
+    }
+    if setup.spawn().is_err() {
         alert(pick("安装包启动失败。", "Could not launch setup."));
         return false;
     }
@@ -126,7 +136,7 @@ fn compare_versions() {
     assert!(version("1.0").is_none());
     if let Ok(p) = std::env::var("WAVER_TEST_SETUP") {
         unsafe {
-            assert_eq!(inspect(&w(&p)), Some([0, 15, 3]));
+            assert_eq!(inspect(&w(&p)), version(env!("CARGO_PKG_VERSION")));
         }
     }
 }
