@@ -7,7 +7,7 @@ use windows::Win32::UI::Shell::{
 
 // Request icons only (not document thumbnails). Keep the returned pixel size;
 // the Shell may return a smaller resource for older applications.
-unsafe fn from_shell(path: &str) -> Option<Pixmap> {
+pub(crate) unsafe fn from_shell(path: &str) -> Option<Pixmap> {
     let factory: IShellItemImageFactory =
         SHCreateItemFromParsingName(windows::core::PCWSTR(w(path).as_ptr()), None).ok()?;
     let bitmap = factory
@@ -66,7 +66,7 @@ unsafe fn from_shell(path: &str) -> Option<Pixmap> {
     DeleteObject(bitmap);
     out
 }
-fn scale(src: &Pixmap, size: u32) -> Pixmap {
+pub(crate) fn scale(src: &Pixmap, size: u32) -> Pixmap {
     if size == src.width() {
         return src.clone();
     }
@@ -92,6 +92,7 @@ fn scale(src: &Pixmap, size: u32) -> Pixmap {
 }
 #[derive(Clone)]
 pub struct AppIcon {
+    pub custom: bool,
     src: Pixmap,
     shade: Pixmap,
     cache: RefCell<Vec<Pixmap>>,
@@ -100,6 +101,7 @@ impl AppIcon {
     pub fn new(src: Pixmap) -> Self {
         let shade = shadow(&scale(&src, 48));
         Self {
+            custom: false,
             src,
             shade,
             cache: RefCell::new(vec![]),
@@ -158,6 +160,11 @@ impl AppIcon {
     }
 }
 pub unsafe fn icon(path: &str) -> AppIcon {
+    if let Some(pix) = custom_icon::load(path) {
+        let mut image = AppIcon::new(pix);
+        image.custom = true;
+        return image;
+    }
     let pix = match from_shell(path) {
         Some(src) if src.width() >= 48 => src,
         _ => legacy_icon(path),

@@ -6,7 +6,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 #[path = "shelf.rs"]
 mod shelf;
 pub use shelf::{Mode, Shelf};
-const WIDTH: i32 = 154;
+const WIDTH: i32 = 172;
 const ROW: i32 = 35;
 const PAD: i32 = 14;
 
@@ -14,6 +14,7 @@ const PAD: i32 = 14;
 pub enum Choice {
     Add,
     Delete,
+    Icon(bool),
     PinLive,
     HideLive,
     Pick(usize),
@@ -27,15 +28,35 @@ pub enum Choice {
     Next,
 }
 
-fn hit(x: i32, y: i32, has_item: bool) -> Option<Choice> {
+type Entry = (Choice, &'static str);
+fn entries(item: bool, live: bool, custom: Option<bool>) -> &'static [Entry] {
+    use Choice::*;
+    if live {
+        return &[(PinLive, "固定到程序坞"), (HideLive, "不再显示")];
+    }
+    if !item {
+        return &[(Add, "添加新的")];
+    }
+    match custom {
+        None => &[(Add, "添加新的"), (Delete, "删除")],
+        Some(false) => &[
+            (Add, "添加新的"),
+            (Icon(false), "更换图标"),
+            (Delete, "删除"),
+        ],
+        Some(true) => &[
+            (Add, "添加新的"),
+            (Icon(false), "更换图标"),
+            (Icon(true), "恢复默认图标"),
+            (Delete, "删除"),
+        ],
+    }
+}
+fn hit(x: i32, y: i32, rows: &[Entry]) -> Option<Choice> {
     if !(PAD..WIDTH - PAD).contains(&x) || y < PAD {
         return None;
     }
-    match (y - PAD) / ROW {
-        0 => Some(Choice::Add),
-        1 if has_item => Some(Choice::Delete),
-        _ => None,
-    }
+    rows.get(((y - PAD) / ROW) as usize).map(|e| e.0)
 }
 
 unsafe extern "system" fn handler(h: HWND, m: u32, a: usize, b: isize) -> isize {
@@ -63,7 +84,7 @@ pub struct DockMenu {
     hot: Option<Choice>,
     down: Option<Choice>,
     pub grid: Option<Shelf>,
-    live: bool,
+    rows: &'static [Entry],
 }
 impl Drop for DockMenu {
     fn drop(&mut self) {
@@ -85,8 +106,17 @@ impl DockMenu {
         work: RECT,
         style: Style,
         live: bool,
+        custom: Option<bool>,
     ) -> Option<Self> {
-        Self::create(owner, item, pt, work, style, live, None)
+        Self::create(
+            owner,
+            item,
+            pt,
+            work,
+            style,
+            entries(item.is_some(), live, custom),
+            None,
+        )
     }
     pub unsafe fn shelf(
         owner: HWND,
@@ -96,7 +126,7 @@ impl DockMenu {
         style: Style,
         grid: Shelf,
     ) -> Option<Self> {
-        Self::create(owner, item, pt, work, style, false, Some(grid))
+        Self::create(owner, item, pt, work, style, &[], Some(grid))
     }
     unsafe fn create(
         owner: HWND,
@@ -104,7 +134,7 @@ impl DockMenu {
         pt: POINT,
         work: RECT,
         style: Style,
-        live: bool,
+        rows: &'static [Entry],
         grid: Option<Shelf>,
     ) -> Option<Self> {
         let class = w("WaverDock.ItemMenu");
@@ -115,7 +145,7 @@ impl DockMenu {
         wc.hCursor = LoadCursorW(null_mut(), IDC_HAND);
         RegisterClassW(&wc);
         let mut s = GetDpiForWindow(owner) as f32 / 96.;
-        let height = 2 * PAD + if item.is_some() { 2 * ROW } else { ROW };
+        let height = 2 * PAD + rows.len() as i32 * ROW;
         let (width, height) = grid.as_ref().map_or((WIDTH, height), |g| g.size());
         s = s
             .min((work.bottom - work.top) as f32 / height as f32)
@@ -166,7 +196,7 @@ impl DockMenu {
             hot: None,
             down: None,
             grid,
-            live,
+            rows,
         };
         if h.is_null() || !menu.draw() {
             return None;
@@ -190,7 +220,7 @@ impl DockMenu {
         if let Some(g) = &self.grid {
             g.draw(&mut c, self.hot, self.down);
         } else {
-            let count = if self.item.is_some() { 2 } else { 1 };
+            let count = self.rows.len() as i32;
             let height = 2 * PAD + count * ROW;
             for d in 1..9 {
                 c.rect(
@@ -204,18 +234,7 @@ impl DockMenu {
             }
             c.rect(8, 8, WIDTH - 16, height - 16, 13, EDGE);
             c.rect(9, 9, WIDTH - 18, height - 18, 12, [252, 252, 253, 255]);
-            for (i, (id, label)) in (if self.live {
-                [
-                    (Choice::PinLive, "固定到程序坞"),
-                    (Choice::HideLive, "不再显示"),
-                ]
-            } else {
-                [(Choice::Add, "添加新的"), (Choice::Delete, "删除")]
-            })
-            .into_iter()
-            .take(count as usize)
-            .enumerate()
-            {
+            for (i, &(id, label)) in self.rows.iter().enumerate() {
                 let y = PAD + i as i32 * ROW;
                 if i > 0 {
                     c.rect(PAD + 8, y, WIDTH - 2 * PAD - 16, 1, 0, EDGE);
@@ -238,7 +257,7 @@ impl DockMenu {
                 c.text(
                     PAD + 12,
                     y + ROW / 2,
-                    100,
+                    WIDTH - 2 * PAD - 24,
                     14,
                     if id == Choice::Delete {
                         [208, 51, 48, 255]
@@ -275,11 +294,7 @@ impl DockMenu {
         if self.grid.is_some() {
             return self.grid_event(msg, x, y);
         }
-        let target = hit(x, y, self.item.is_some()).map(|id| match (self.live, id) {
-            (true, Choice::Add) => Choice::PinLive,
-            (true, Choice::Delete) => Choice::HideLive,
-            _ => id,
-        });
+        let target = hit(x, y, self.rows);
         match msg.message {
             WM_MOUSEMOVE => {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -322,13 +337,25 @@ impl DockMenu {
     }
 }
 #[test]
-fn item_menu_only_deletes_on_second_row() {
-    assert_eq!(hit(40, 30, true), Some(Choice::Add));
-    assert_eq!(hit(40, 65, true), Some(Choice::Delete));
-    assert_eq!(hit(40, 65, false), None);
-    assert_eq!(hit(40, 30, false), Some(Choice::Add));
-    assert_eq!(hit(-1, 65, true), None);
-    assert_eq!(hit(40, 0, true), None);
+fn pinned_item_menu() {
+    let normal = entries(true, false, Some(false));
+    assert_eq!(hit(40, 65, normal), Some(Choice::Icon(false)));
+    assert_eq!(hit(40, 100, normal), Some(Choice::Delete));
+    assert_eq!(
+        hit(40, 100, entries(true, false, Some(true))),
+        Some(Choice::Icon(true))
+    );
+    assert_eq!(
+        hit(40, 65, entries(true, false, None)),
+        Some(Choice::Delete)
+    );
+    assert_eq!(
+        hit(40, 65, entries(true, true, None)),
+        Some(Choice::HideLive)
+    );
+    assert_eq!(hit(40, 65, entries(false, false, None)), None);
+    assert_eq!(hit(-1, 65, normal), None);
+    assert_eq!(hit(40, 0, normal), None);
 }
 pub unsafe fn overflow_icon(n: usize) -> AppIcon {
     let mut c = Canvas {

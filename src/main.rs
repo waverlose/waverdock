@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod apps;
 mod audio;
+mod custom_icon;
 mod dock;
 mod flight;
 mod history;
@@ -784,6 +785,15 @@ unsafe fn run() {
                         }
                     }
                     Choice::EditName | Choice::Prev | Choice::Next => {}
+                    Choice::Icon(reset) => {
+                        if let Some(i) = item.filter(|&i| i < paths.len()) {
+                            if let Some(art) = custom_icon::change(h, &paths[i], reset) {
+                                icons[i] = art;
+                                gui_dirty = true;
+                                dirty = true;
+                            }
+                        }
+                    }
                     manager::Choice::Add => {
                         let widget = item.is_some_and(|i| i >= app_count);
                         gui.navigate(if widget { 4 } else { 1 }, opt.style.effects);
@@ -1296,6 +1306,14 @@ unsafe fn run() {
                                 SetCapture(gui.h);
                                 gui.grab(my, paths.len());
                             }
+                            SetIcon(i, reset) => {
+                                if let Some(path) = paths.get(i) {
+                                    if let Some(art) = custom_icon::change(gui.h, path, reset) {
+                                        icons[i] = art;
+                                        dirty = true;
+                                    }
+                                }
+                            }
                             Remove(i) => {
                                 if i < paths.len() {
                                     paths.remove(i);
@@ -1496,7 +1514,15 @@ unsafe fn run() {
                                 ),
                             )
                         } else {
-                            DockMenu::open(h, hit, pt, popup_work, opt.style, run)
+                            DockMenu::open(
+                                h,
+                                hit,
+                                pt,
+                                popup_work,
+                                opt.style,
+                                run,
+                                hit.and_then(|i| icons.get(i)).map(|a| a.custom),
+                            )
                         };
                     }
                 }

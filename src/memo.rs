@@ -1,7 +1,7 @@
 use super::*;
 #[path = "notebook.rs"]
 mod notebook;
-use crate::lang::pick;
+
 use notebook::{Book, Task};
 pub(crate) use notebook::{Hit, View, Zone};
 use std::{fs, io, path::Path};
@@ -11,6 +11,8 @@ use windows_sys::Win32::UI::{
 };
 
 const SAVE: usize = 1;
+const SEARCH: usize = 3;
+const CONFIRM: usize = 2;
 pub(crate) const WIDTH: i32 = 352;
 pub(crate) const HEIGHT: i32 = 272;
 fn write_note(file: &Path, text: &str) -> io::Result<()> {
@@ -74,6 +76,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             SetTimer(h, 78, 64, None);
             DefWindowProcW(h, m, a, b)
         }
+        // A binary window region cuts through the alpha fringe of the layered frame.
+        // Keep the backdrop's own clip and reject only the transparent corner hits.
+        WM_NCHITTEST if data != 0 && GetWindowLongW(h, GWL_STYLE) as u32 & WS_CHILD == 0 => {
+            let mut rect = RECT::default();
+            GetWindowRect(h, &mut rect);
+            let x = b as i16 as i32;
+            let y = (b >> 16) as i16 as i32;
+            let radius = px(manager::FRAME_RADIUS);
+            let dx = (radius - (x - rect.left).min(rect.right - 1 - x)).max(0);
+            let dy = (radius - (y - rect.top).min(rect.bottom - 1 - y)).max(0);
+            if dx * dx + dy * dy > radius * radius {
+                HTTRANSPARENT as isize
+            } else {
+                HTCLIENT as isize
+            }
+        }
         WM_ERASEBKGND => 1,
         WM_CTLCOLOREDIT => {
             let dc = a as HDC;
@@ -83,7 +101,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: usize, b: isize) -> isize {
             GetStockObject(DC_BRUSH) as isize
         }
         WM_COMMAND if (a >> 16) as u32 == EN_CHANGE => {
-            SetTimer(GetParent(h), SAVE, 350, None);
+            if a & 0xffff == SEARCH {
+                SetTimer(GetParent(h), SEARCH, 40, None);
+            } else {
+                SetTimer(GetParent(h), SAVE, 350, None);
+            }
             0
         }
         WM_LBUTTONDOWN => {
@@ -113,6 +135,10 @@ pub struct Memo {
     glass: Option<Frost>,
     applied: Option<(Theme, bool, i32)>,
     edit: HWND,
+    search: HWND,
+    results: Option<Vec<usize>>,
+    renaming: Option<(usize, Option<u32>)>,
+    saved_query: String,
     font: HFONT,
     file: PathBuf,
     book: Book,
@@ -122,9 +148,12 @@ pub struct Memo {
     offset: usize,
     editing: Option<usize>,
     hot: Option<Hit>,
+    confirming: Option<Hit>,
     zones: Vec<Zone>,
     resizing: Option<(i32, i32, i32, i32)>,
     dirty: bool,
+    motion: manager::NoteMotion,
+    frame: Option<(Bitmap, SIZE)>,
 }
 impl Memo {
     pub unsafe fn open(
@@ -151,8 +180,13 @@ impl Memo {
         file: PathBuf,
     ) -> io::Result<Self> {
         let mut book = Book::load(&file)?;
-        let text = if book.note().checklist {
-            book.note().draft.clone()
+        let list = !book.todo.checklist
+            && book
+                .notes
+                .iter()
+                .any(|n| !n.body.is_empty() || !n.name.is_empty());
+        let text = if book.todo.checklist {
+            book.todo.draft.clone()
         } else {
             book.note().body.clone()
         };
@@ -221,10 +255,6 @@ impl Memo {
             DestroyWindow(h);
             return Err(e);
         }
-        let r = CreateRoundRectRgn(0, 0, width + 1, height + 1, px(30), px(30));
-        if SetWindowRgn(h, r, 0) == 0 {
-            DeleteObject(r);
-        }
         let card = CreateWindowExW(
             WS_EX_LAYERED,
             host.as_ptr(),
@@ -273,6 +303,25 @@ impl Memo {
             SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
         );
         SetWindowLongPtrW(h, GWLP_USERDATA, edit as isize);
+        let search = CreateWindowExW(
+            0,
+            w("EDIT").as_ptr(),
+            null(),
+            WS_CHILD | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            1,
+            1,
+            card,
+            SEARCH as HMENU,
+            wc.hInstance,
+            null(),
+        );
+        if search.is_null() {
+            let e = io::Error::last_os_error();
+            DestroyWindow(h);
+            return Err(e);
+        }
         let font = CreateFontW(
             -px(16),
             0,
@@ -295,19 +344,28 @@ impl Memo {
             glass: source.and_then(|g| g.sibling(h).ok()),
             applied: None,
             edit,
+            search,
+            results: None,
+            renaming: None,
+            saved_query: String::new(),
             font,
             file,
             book,
             style,
             s,
-            list: false,
+            list,
+            motion: Default::default(),
+            frame: None,
             offset: 0,
             editing: None,
             hot: None,
+            confirming: None,
             zones: vec![],
             resizing: None,
             dirty: false,
         };
+        SendMessageW(search, WM_SETFONT, font as usize, 0);
+        SendMessageW(search, EM_SETLIMITTEXT, 256, 0);
         result.layout();
         result.sync_style(style);
         SendMessageW(edit, WM_SETFONT, font as usize, 0);
@@ -321,7 +379,7 @@ impl Memo {
         if !cfg!(test) {
             ShowWindow(h, SW_SHOW);
             SetForegroundWindow(h);
-            SetFocus(edit);
+            SetFocus(if list { search } else { edit });
             SendMessageW(edit, EM_SCROLLCARET, 0, 0);
             InvalidateRect(edit, null(), 1);
             UpdateWindow(edit);
@@ -342,7 +400,7 @@ impl Memo {
             if let Some(glass) = &self.glass {
                 let mut r = RECT::default();
                 GetClientRect(self.h, &mut r);
-                let radius = 15. * GetDpiForWindow(self.h) as f32 / 96.;
+                let radius = manager::FRAME_RADIUS as f32 * self.s;
                 if glass
                     .frame(
                         self.h,
@@ -367,7 +425,14 @@ impl Memo {
                 Theme::Purple => 2,
             },
         );
+        SetLayeredWindowAttributes(
+            GetParent(self.edit),
+            manager::note_colors(style.theme)[0],
+            255,
+            LWA_COLORKEY | LWA_ALPHA,
+        );
         self.paint(style);
+        InvalidateRect(if self.list { self.search } else { self.edit }, null(), 1);
         self.applied = Some(key);
     }
     unsafe fn paint(&mut self, style: Style) {
@@ -379,42 +444,30 @@ impl Memo {
         };
         let (bitmap, zones) = manager::note_frame(style, size, self.s, &self.view());
         self.zones = zones;
-        SetLayeredWindowAttributes(
-            GetParent(self.edit),
-            manager::note_colors(style.theme)[0],
-            255,
-            LWA_COLORKEY | LWA_ALPHA,
-        );
+        self.frame = Some((bitmap, size));
+        self.present();
+    }
+    unsafe fn present(&self) {
+        let Some((bitmap, size)) = &self.frame else {
+            return;
+        };
         let blend = BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
             SourceConstantAlpha: 255,
             AlphaFormat: 1,
         };
-        if UpdateLayeredWindow(
+        UpdateLayeredWindow(
             self.layer,
             null_mut(),
             null(),
-            &size,
+            size,
             bitmap.dc,
             &POINT { x: 0, y: 0 },
             0,
             &blend,
             ULW_ALPHA,
-        ) == 0
-        {
-            return;
-        }
-        SetWindowPos(
-            GetParent(self.edit),
-            HWND_TOP,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
         );
-        InvalidateRect(self.edit, null(), 1);
     }
     pub unsafe fn visible(&self, on: bool) {
         ShowWindow(self.h, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
@@ -433,10 +486,14 @@ impl Memo {
     fn view(&self) -> View<'_> {
         View {
             book: &self.book,
+            mark: self.motion.mark(self.book.todo.checklist),
             list: self.list,
+            renaming: self.renaming,
+            results: self.results.as_deref(),
             editing: self.editing,
             offset: self.offset,
             hot: self.hot,
+            confirming: self.confirming,
         }
     }
     unsafe fn redraw(&mut self) {
@@ -445,43 +502,67 @@ impl Memo {
     }
     unsafe fn layout(&self) {
         let card = GetParent(self.edit);
-        if self.list {
-            ShowWindow(card, SW_HIDE);
-            return;
-        }
         let (w, h) = (self.book.width, self.book.height);
-        let (y, width, height) = if self.book.note().checklist {
-            (h - 85, w - 106, 26)
+        let (x, y, width, height) = if self.list {
+            if self.renaming.is_some() {
+                (80, 60, w - 132, 23)
+            } else {
+                (46, 60, w - 98, 23)
+            }
+        } else if self.book.todo.checklist {
+            (20, h - 43, w - 106, 26)
         } else {
-            (60, w - 40, h - 118)
+            (20, 60, w - 40, h - 118)
         };
+        let (active, other) = if self.list {
+            (self.search, self.edit)
+        } else {
+            (self.edit, self.search)
+        };
+        SetWindowLongPtrW(self.h, GWLP_USERDATA, active as isize);
+        ShowWindow(other, SW_HIDE);
         let px = |v: i32| (v as f32 * self.s).round() as i32;
         SetWindowPos(
             card,
             HWND_TOP,
-            px(20),
+            px(x),
             px(y),
             px(width),
             px(height),
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
         SetWindowPos(
-            self.edit,
+            active,
             null_mut(),
             0,
             0,
             px(width),
             px(height),
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+    }
+    unsafe fn field_text(&self) -> String {
+        let mut buf = [0u16; 257];
+        let n = GetWindowTextW(self.search, buf.as_mut_ptr(), 257);
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+    unsafe fn filter_notes(&mut self) {
+        KillTimer(self.h, SEARCH);
+        let text = self.field_text();
+        self.results = (!text.is_empty()).then(|| self.book.search(&text));
     }
     unsafe fn load_editor(&mut self) {
         self.layout();
         if self.list {
-            SetFocus(self.h);
+            self.filter_notes();
+            SetFocus(self.search);
             return;
         }
-        let note = self.book.note();
+        let note = if self.book.todo.checklist {
+            &self.book.todo
+        } else {
+            self.book.note()
+        };
         let text = if note.checklist {
             self.editing
                 .map_or(note.draft.as_str(), |i| note.tasks[i].text.as_str())
@@ -498,8 +579,7 @@ impl Memo {
         SetFocus(self.edit);
         SendMessageW(self.edit, EM_SCROLLCARET, 0, 0);
     }
-    unsafe fn save(&mut self) -> io::Result<()> {
-        KillTimer(self.h, SAVE);
+    unsafe fn capture(&mut self) -> io::Result<()> {
         if !self.list && SendMessageW(self.edit, EM_GETMODIFY, 0, 0) != 0 {
             let len = GetWindowTextLengthW(self.edit);
             let mut buf = vec![0u16; len as usize + 1];
@@ -508,16 +588,26 @@ impl Memo {
                 return Err(io::Error::other("读取失败"));
             }
             let value = String::from_utf16_lossy(&buf[..n as usize]);
-            let note = self.book.active();
-            if !note.checklist {
-                note.body = value;
+            if !self.book.todo.checklist {
+                let n = self.book.active();
+                n.body = value;
+                n.modified = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
             } else if let Some(i) = self.editing {
-                note.tasks[i].text = value;
+                self.book.todo.tasks[i].text = value;
             } else {
-                note.draft = value;
+                self.book.todo.draft = value;
             }
             self.dirty = true;
+            SendMessageW(self.edit, EM_SETMODIFY, 0, 0);
         }
+        Ok(())
+    }
+    unsafe fn save(&mut self) -> io::Result<()> {
+        KillTimer(self.h, SAVE);
+        self.capture()?;
         if self.dirty {
             self.book.store(&self.file)?;
             self.dirty = false;
@@ -525,18 +615,133 @@ impl Memo {
         }
         Ok(())
     }
+    unsafe fn cancel_confirm(&mut self) -> bool {
+        if self.confirming.take().is_none() {
+            return false;
+        }
+        KillTimer(self.h, CONFIRM);
+        true
+    }
     unsafe fn action(&mut self, id: Hit) {
         use Hit::*;
-        if !self.can_close() {
+        if self.renaming.is_some()
+            && !matches!(
+                id,
+                Search | Shade(_) | Custom | Accept | Cancel | Resize | Top
+            )
+        {
+            self.action(Accept);
+            if id == Body {
+                return;
+            }
+        }
+        let confirmed = self.confirming == Some(id);
+        self.cancel_confirm();
+        if matches!(id, Delete(_) | Remove(_)) && !confirmed {
+            self.hot = Some(id);
+            self.confirming = Some(id);
+            SetTimer(self.h, CONFIRM, 3000, None);
+            self.redraw();
             return;
         }
+        if self.capture().is_err() {
+            alert("读取失败");
+            return;
+        }
+        let was_tasks = self.book.todo.checklist;
         let mut reload = true;
         match id {
             Close => {
-                self.visible(false);
+                if self.can_close() {
+                    self.visible(false);
+                }
                 return;
             }
             Resize => return,
+            Grid(grid) => {
+                let first = self.offset * self.view().columns();
+                self.book.grid = grid;
+                self.offset = first / self.view().columns();
+                reload = false;
+            }
+            Rename(i) => {
+                self.saved_query = self.field_text();
+                let note = &self.book.notes[i];
+                self.renaming = Some((i, note.tint));
+                self.layout();
+                let name = if note.name.is_empty() && !note.body.trim().is_empty() {
+                    note.title()
+                } else {
+                    &note.name
+                };
+                SetWindowTextW(self.search, w(name).as_ptr());
+                SetFocus(self.search);
+                SendMessageW(self.search, EM_SETSEL, 0, -1);
+                self.hot = None;
+                self.redraw();
+                return;
+            }
+            Shade(tint) => {
+                if let Some((_, color)) = &mut self.renaming {
+                    *color = tint;
+                }
+                self.redraw();
+                return;
+            }
+            Custom => {
+                use windows_sys::Win32::UI::Controls::Dialogs::*;
+                let Some((_, tint)) = self.renaming else {
+                    return;
+                };
+                let mut colors = [0xffffffu32; 16];
+                let mut dialog: CHOOSECOLORW = zeroed();
+                dialog.lStructSize = size_of::<CHOOSECOLORW>() as _;
+                dialog.hwndOwner = self.h;
+                dialog.lpCustColors = colors.as_mut_ptr();
+                dialog.Flags = CC_RGBINIT | CC_FULLOPEN;
+                dialog.rgbResult = tint.unwrap_or(0x65a6e6).swap_bytes() >> 8;
+                if ChooseColorW(&mut dialog) != 0 {
+                    self.action(Shade(Some(dialog.rgbResult.swap_bytes() >> 8)));
+                }
+                return;
+            }
+            Accept | Cancel => {
+                let Some((i, tint)) = self.renaming.take() else {
+                    return;
+                };
+                if id == Accept {
+                    let name = self.field_text();
+                    self.book.notes[i].name = name.trim().to_owned();
+                    self.book.notes[i].tint = tint;
+                    self.dirty = true;
+                    SetTimer(self.h, SAVE, 350, None);
+                }
+                self.layout();
+                SetWindowTextW(self.search, w(&self.saved_query).as_ptr());
+                self.filter_notes();
+                self.hot = None;
+                self.redraw();
+                return;
+            }
+            Search | Clear => {
+                if id == Clear {
+                    SetWindowTextW(self.search, w("").as_ptr());
+                    self.filter_notes();
+                    self.offset = 0;
+                    self.redraw();
+                }
+                SetFocus(self.search);
+                return;
+            }
+            Fold => {
+                self.book.collapsed = !self.book.collapsed;
+                if self.book.collapsed && self.editing.is_some_and(|i| self.book.todo.tasks[i].done)
+                {
+                    self.editing = None;
+                } else {
+                    reload = false;
+                }
+            }
             Top => {
                 let pin = !self.book.top;
                 if SetWindowPos(
@@ -556,11 +761,17 @@ impl Memo {
             }
             List => {
                 self.list = !self.list;
+                self.book.todo.checklist = false;
                 self.offset = 0;
                 self.editing = None;
             }
             New => {
-                self.book.insert();
+                SetWindowTextW(self.search, w("").as_ptr());
+                self.results = None;
+                self.book.todo.checklist = false;
+                if !self.book.note().body.is_empty() || !self.book.note().name.is_empty() {
+                    self.book.insert();
+                }
                 self.list = false;
                 self.offset = 0;
                 self.editing = None;
@@ -576,46 +787,42 @@ impl Memo {
                 self.offset = 0;
             }
             Delete(i) | Remove(i) => {
-                let prompt = if matches!(id, Delete(_)) {
-                    pick(
-                        "删除这篇笔记和它的清单？",
-                        "Delete this note and its tasks?",
-                    )
-                } else {
-                    pick("删除这条待办？", "Delete this task?")
-                };
-                if MessageBoxW(
-                    self.h,
-                    w(prompt).as_ptr(),
-                    w("WaverDock").as_ptr(),
-                    MB_YESNO | MB_DEFBUTTON2,
-                ) != IDYES
-                {
-                    return;
-                }
                 if matches!(id, Delete(_)) {
                     self.book.delete(i);
                 } else {
-                    self.book.active().tasks.remove(i);
+                    self.book.todo.tasks.remove(i);
                     self.editing = None;
                 }
             }
             Body | Tasks => {
-                self.book.active().checklist = id == Tasks;
+                if (id == Tasks && was_tasks) || (id == Body && self.list) {
+                    return;
+                }
+                self.list = id == Body;
+                self.book.todo.checklist = id == Tasks;
                 self.offset = 0;
                 self.editing = None;
             }
             Check(i) => {
-                let task = &mut self.book.active().tasks[i];
+                let task = &mut self.book.todo.tasks[i];
                 task.done = !task.done;
-                reload = false;
+                if task.done && self.book.collapsed && self.editing == Some(i) {
+                    self.editing = None;
+                } else {
+                    reload = false;
+                }
+                if !task.done {
+                    if let Some(pos) = self.book.task_rows().position(|item| item == Some(i)) {
+                        self.offset = self.offset.min(pos);
+                    }
+                }
             }
             Edit(i) => {
                 self.editing = Some(i);
             }
             Submit => {
                 if self.editing.take().is_none() {
-                    let note = self.book.active();
+                    let note = &mut self.book.todo;
                     if note.draft.trim().is_empty() {
                         SetFocus(self.edit);
                         return;
@@ -632,16 +839,25 @@ impl Memo {
                                     done: false,
                                 }),
                         );
-                    self.offset = self.view().max_scroll();
+                    self.offset = note
+                        .tasks
+                        .iter()
+                        .filter(|t| !t.done)
+                        .count()
+                        .saturating_sub(self.view().rows());
                 }
             }
+        }
+        if was_tasks != self.book.todo.checklist {
+            self.motion
+                .switch(self.h, was_tasks, self.style.effects && !self.hidden());
         }
         self.hot = None;
         if reload {
             self.load_editor();
         }
         self.dirty = true;
-        self.can_close();
+        SetTimer(self.h, SAVE, 350, None);
         self.redraw();
     }
     unsafe fn resize(&mut self, width: i32, height: i32) {
@@ -664,10 +880,6 @@ impl Memo {
         }
         self.book.width = width;
         self.book.height = height;
-        let region = CreateRoundRectRgn(0, 0, px(width) + 1, px(height) + 1, px(30), px(30));
-        if SetWindowRgn(self.h, region, 1) == 0 {
-            DeleteObject(region);
-        }
         self.layout();
         self.applied = None;
         self.sync_style(self.style);
@@ -675,12 +887,78 @@ impl Memo {
         SetTimer(self.h, SAVE, 350, None);
     }
     unsafe fn handle_ui(&mut self, msg: &MSG) -> bool {
-        if msg.hwnd != self.h && msg.hwnd != self.edit && msg.hwnd != GetParent(self.edit) {
+        if msg.hwnd != self.h
+            && msg.hwnd != self.edit
+            && msg.hwnd != self.search
+            && msg.hwnd != GetParent(self.edit)
+        {
             return false;
         }
+        if msg.hwnd == self.h && msg.message == WM_TIMER && msg.wParam == SEARCH {
+            KillTimer(self.h, SEARCH);
+            if self.list && self.renaming.is_none() {
+                self.cancel_confirm();
+                self.hot = None;
+                self.offset = 0;
+                self.filter_notes();
+                self.redraw();
+            }
+            return true;
+        }
+        if msg.hwnd == self.h && msg.message == manager::NAV_FRAME {
+            self.motion.tick(self.style.effects && !self.hidden());
+            if let Some((bitmap, size)) = &self.frame {
+                manager::patch_tabs(self.style, self.s, &self.view(), bitmap, *size);
+                self.present();
+            }
+            return true;
+        }
+        if msg.hwnd == self.h && msg.message == WM_TIMER && msg.wParam == CONFIRM {
+            if self.cancel_confirm() {
+                self.redraw();
+            }
+            return true;
+        }
+        if self.confirming.is_some()
+            && (matches!(msg.message, WM_KEYDOWN | WM_MOUSEWHEEL | WM_RBUTTONDOWN)
+                || (msg.hwnd != self.h && matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONDOWN)))
+        {
+            self.cancel_confirm();
+            self.redraw();
+            if msg.message == WM_KEYDOWN && msg.wParam == 27 {
+                return true;
+            }
+        }
         if msg.message == WM_KEYDOWN {
+            if self.renaming.is_some() {
+                if matches!(msg.wParam, 13 | 27) || (msg.wParam == 83 && GetKeyState(17) < 0) {
+                    self.action(if msg.wParam == 27 {
+                        Hit::Cancel
+                    } else {
+                        Hit::Accept
+                    });
+                    return true;
+                }
+                if msg.wParam == 70 && GetKeyState(17) < 0 {
+                    self.action(Hit::Accept);
+                }
+            }
             if GetKeyState(17) < 0 {
                 match msg.wParam {
+                    70 => {
+                        if !self.list {
+                            self.action(Hit::Body);
+                        }
+                        if self.list {
+                            SetFocus(self.search);
+                            SendMessageW(self.search, EM_SETSEL, 0, -1);
+                        }
+                        return true;
+                    }
+                    65 if self.list => {
+                        SendMessageW(self.search, EM_SETSEL, 0, -1);
+                        return true;
+                    }
                     78 => {
                         self.action(Hit::New);
                         return true;
@@ -696,22 +974,43 @@ impl Memo {
                 self.action(Hit::Submit);
                 return true;
             }
-            if msg.wParam == 27 && self.list {
-                self.action(Hit::List);
+            if msg.wParam == 13 && self.list {
+                self.filter_notes();
+                let first = match &self.results {
+                    Some(ids) => ids.first().copied(),
+                    None => self.book.order().first().copied(),
+                };
+                if let Some(i) = first {
+                    self.action(Hit::Open(i));
+                } else {
+                    self.redraw();
+                }
                 return true;
             }
-            if msg.wParam == 13 && !self.list && self.book.note().checklist {
+            if msg.wParam == 27 && self.list {
+                self.action(if GetWindowTextLengthW(self.search) > 0 {
+                    Hit::Clear
+                } else {
+                    Hit::Close
+                });
+                return true;
+            }
+            if msg.wParam == 13 && !self.list && self.book.todo.checklist {
                 self.action(Hit::Submit);
                 return true;
             }
         }
-        if msg.message == WM_MOUSEWHEEL && (self.list || self.book.note().checklist) {
+        if msg.message == WM_MOUSEWHEEL && (self.list || self.book.todo.checklist) {
+            if self.renaming.is_some() {
+                return true;
+            }
             let old = self.offset;
             let steps = (msg.wParam >> 16) as i16;
+            let step = if self.list { 1 } else { 2 };
             self.offset = if steps > 0 {
-                old.saturating_sub(2)
+                old.saturating_sub(step)
             } else {
-                (old + 2).min(self.view().max_scroll())
+                (old + step).min(self.view().max_scroll())
             };
             if old != self.offset {
                 self.hot = None;
@@ -723,10 +1022,14 @@ impl Memo {
             return false;
         }
         if msg.message == 0x02a3 && self.hot.take().is_some() {
+            self.cancel_confirm();
             self.redraw();
             return true;
         }
-        if !matches!(msg.message, WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP) {
+        if !matches!(
+            msg.message,
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP
+        ) {
             return false;
         }
         let x = (msg.lParam as i16 as f32 / self.s).round() as i32;
@@ -751,20 +1054,46 @@ impl Memo {
                 .find(|&&(l, t, w, h, _)| x >= l && x < l + w && y >= t && y < t + h)
                 .map(|z| z.4)
         };
-        let hit = hit_at(&self.zones);
+        let mut hit = hit_at(&self.zones);
+        // Resolve a newly revealed control on the first pass, before painting.
+        if msg.message == WM_MOUSEMOVE {
+            if let Some(row @ (Hit::Open(_) | Hit::Edit(_))) = hit {
+                if let Some(&(left, top, width, height, _)) = self.zones.iter().find(|z| z.4 == row)
+                {
+                    let dx = left + width + 12 - x;
+                    let dy = y
+                        - top
+                        - if self.list && self.book.grid {
+                            71
+                        } else {
+                            height / 2
+                        };
+                    hit = Some(match row {
+                        Hit::Open(i) if (15..=46).contains(&dx) && (-15..15).contains(&dy) => {
+                            Hit::Pin(i)
+                        }
+                        Hit::Open(i) if (48..=77).contains(&dx) && (-15..15).contains(&dy) => {
+                            Hit::Delete(i)
+                        }
+                        Hit::Open(i) if (78..=107).contains(&dx) && (-15..15).contains(&dy) => {
+                            Hit::Rename(i)
+                        }
+                        Hit::Edit(i) if (15..=66).contains(&dx) && (-14..14).contains(&dy) => {
+                            Hit::Remove(i)
+                        }
+                        _ => row,
+                    });
+                }
+            }
+        }
         if msg.message == WM_MOUSEMOVE {
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
                 TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
             };
             if hit != self.hot {
+                self.cancel_confirm();
                 self.hot = hit;
                 self.redraw();
-                // A pointer may enter directly over a newly revealed row action.
-                let revealed = hit_at(&self.zones);
-                if revealed != hit {
-                    self.hot = revealed;
-                    self.redraw();
-                }
                 let mut args = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -785,7 +1114,17 @@ impl Memo {
                 return true;
             }
         }
+        if msg.message == WM_LBUTTONDBLCLK && self.confirming.is_some() {
+            if hit == self.confirming {
+                self.action(hit.unwrap());
+            }
+            return true;
+        }
         if msg.message == WM_LBUTTONDOWN {
+            if self.confirming.is_some() && self.confirming != hit {
+                self.cancel_confirm();
+                self.redraw();
+            }
             if let Some(id) = hit {
                 if id == Hit::Resize {
                     self.resizing = Some((x, y, self.book.width, self.book.height));
@@ -815,7 +1154,7 @@ impl Memo {
                         r.right as f32,
                         r.bottom as f32,
                         0.,
-                        15. * GetDpiForWindow(self.h) as f32 / 96.,
+                        manager::FRAME_RADIUS as f32 * self.s,
                     );
                 }
             }
@@ -944,8 +1283,8 @@ fn memo_editor_reopens() {
             )
             .0;
             let alpha_at = |x: usize, y: usize| *b.data.add((y * WIDTH as usize + x) * 4 + 3);
-            assert_eq!(alpha_at(141, 25), if style.frost { 102 } else { 255 });
-            assert_eq!(alpha_at(141, 80), alpha_at(141, 25));
+            assert_eq!(alpha_at(168, 25), if style.frost { 102 } else { 255 });
+            assert_eq!(alpha_at(141, 80), alpha_at(168, 25));
             // Label glyphs are antialiased. Inspect the title band, not one scanline.
             assert!((16..35).any(|y| (20..112).any(|x| alpha_at(x, y) > 220)));
             assert_ne!(SendMessageW(note.edit, EM_GETMODIFY, 0, 0), 0);
@@ -957,7 +1296,22 @@ fn memo_editor_reopens() {
         let count = GetWindowTextW(reopened.edit, buf.as_mut_ptr(), 100);
         assert_eq!(String::from_utf16_lossy(&buf[..count as usize]), sample);
         let mut reopened = reopened;
-        reopened.action(Hit::List);
+        assert!(reopened.list);
+        SetWindowTextW(reopened.search, w("电脑").as_ptr());
+        reopened.filter_notes();
+        assert_eq!(reopened.results.as_deref(), Some(&[0usize][..]));
+        reopened.action(Hit::Clear);
+        assert!(reopened.results.is_none());
+        reopened.action(Hit::Rename(0));
+        SetWindowTextW(reopened.search, w("出行安排").as_ptr());
+        reopened.action(Hit::Shade(Some(0x65a6e6)));
+        reopened.action(Hit::Accept);
+        assert_eq!(reopened.book.search("出行"), vec![0]);
+        assert_eq!(reopened.book.note().body, sample);
+        reopened.action(Hit::Rename(0));
+        reopened.action(Hit::Shade(None));
+        reopened.action(Hit::Cancel);
+        assert_eq!(reopened.book.note().tint, Some(0x65a6e6));
         reopened.action(Hit::Pin(0));
         reopened.action(Hit::New);
         reopened.action(Hit::Tasks);
@@ -969,7 +1323,27 @@ fn memo_editor_reopens() {
         );
         reopened.action(Hit::Submit);
         reopened.action(Hit::Check(0));
-        assert_eq!(reopened.book.note().progress(), "1/3");
+        reopened.action(Hit::Fold);
+        assert!(!reopened.zones.iter().any(|z| z.4 == Hit::Check(0)));
+        reopened.action(Hit::Fold);
+        assert!(reopened.zones.iter().any(|z| z.4 == Hit::Check(0)));
+        let (bitmap, size) = reopened.frame.as_ref().unwrap();
+        let pixels =
+            || std::slice::from_raw_parts(bitmap.data, (size.cx * size.cy * 4) as usize).to_vec();
+        let before = pixels();
+        let mut view = reopened.view();
+        view.mark = (47., 80.);
+        manager::patch_tabs(reopened.style, reopened.s, &view, bitmap, *size);
+        assert_ne!(pixels() == before, true);
+        manager::patch_tabs(reopened.style, reopened.s, &reopened.view(), bitmap, *size);
+        assert!(pixels() == before);
+        assert_eq!(reopened.book.todo.progress(), "1/3");
+        reopened.action(Hit::Body);
+        assert!(reopened.list);
+        assert_eq!(reopened.book.notes[1].preview(), "明天见 🌊");
+        reopened.action(Hit::Open(1));
+        reopened.action(Hit::Tasks);
+        assert_eq!(reopened.book.todo.progress(), "1/3");
         reopened.action(Hit::Top);
         reopened.resize(432, 344);
         assert!(!reopened.book.top);
@@ -983,6 +1357,7 @@ fn memo_editor_reopens() {
             (true, Some(Hit::Pin(1)), Some(Hit::Delete(1))),
         ] {
             reopened.list = list;
+            reopened.book.todo.checklist = !list;
             reopened.hot = hot;
             reopened.redraw();
             let deletes: Vec<_> = reopened
@@ -995,14 +1370,20 @@ fn memo_editor_reopens() {
             assert!(reopened.zones.iter().any(|z| z.4 == Hit::Top));
         }
         if let Some(root) = std::env::var_os("WAVER_NOTE_PREVIEW") {
+            let saved_body = std::mem::take(&mut reopened.book.notes[0].body);
+            reopened.book.notes[0].body = "周末计划\r\n去书店，顺路买咖啡豆".into();
             for (list, hot, file) in [
                 (false, None, "tasks.png"),
                 (true, None, "notes.png"),
+                (true, None, "grid.png"),
+                (true, Some(Hit::Rename(0)), "grid-hover.png"),
                 (false, Some(Hit::Remove(1)), "tasks-hover.png"),
                 (true, Some(Hit::Open(0)), "notes-hover.png"),
             ] {
                 reopened.list = list;
+                reopened.book.todo.checklist = !list;
                 reopened.hot = hot;
+                reopened.book.grid = file.starts_with("grid");
                 reopened.book.top = hot.is_some();
                 let size = SIZE { cx: 432, cy: 344 };
                 let b = manager::note_frame(reopened.style, size, 1., &reopened.view()).0;
@@ -1013,13 +1394,46 @@ fn memo_editor_reopens() {
                 }
                 p.save_png(PathBuf::from(&root).join(file)).unwrap();
             }
+            reopened.book.notes[0].body = saved_body;
         }
+        reopened.action(Hit::Grid(true));
+        reopened.list = false;
+        reopened.book.todo.checklist = true;
         drop(reopened);
         let again = open();
+        assert!(again.book.grid);
+        assert_eq!(again.book.notes[1].name, "出行安排");
         assert_eq!(again.book.width, 432);
         assert_eq!(again.book.height, 344);
-        assert_eq!(again.book.note().progress(), "1/3");
+        assert_eq!(again.book.todo.progress(), "1/3");
         assert_eq!(again.book.notes[1].body, sample);
+        let mut again = again;
+        again.action(Hit::Remove(1));
+        assert_eq!(again.book.todo.tasks.len(), 3);
+        let mut msg: MSG = zeroed();
+        msg.hwnd = again.h;
+        msg.message = WM_KEYDOWN;
+        msg.wParam = 27;
+        assert!(again.event(&msg));
+        assert_eq!(again.confirming, None);
+        again.action(Hit::Remove(1));
+        again.action(Hit::Remove(1));
+        assert_eq!(again.book.todo.tasks.len(), 2);
+        again.action(Hit::List);
+        again.action(Hit::Delete(0));
+        assert_eq!(again.book.notes.len(), 2);
+        msg.message = WM_TIMER;
+        msg.wParam = CONFIRM;
+        assert!(again.event(&msg));
+        assert_eq!(again.confirming, None);
+        again.action(Hit::Delete(0));
+        msg.message = 0x02a3;
+        assert!(again.event(&msg));
+        assert_eq!(again.confirming, None);
+        again.action(Hit::Delete(0));
+        again.action(Hit::Delete(0));
+        assert_eq!(again.book.notes.len(), 1);
+        assert_eq!(again.book.note().body, sample);
         drop(again);
         fs::remove_file(path.with_extension("json")).unwrap();
         fs::remove_dir(dir).unwrap();

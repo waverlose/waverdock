@@ -1,8 +1,9 @@
-<p align="center">
-  <img src="docs/images/icon.png" width="84" alt="WaverDock">
-</p>
-<h1 align="center">WaverDock</h1>
-<p align="center">一款轻巧的 Windows 悬浮程序坞。常用应用随手可及，工作时自动隐去。</p>
+<h1 align="center">
+  <img src="docs/images/signature.svg" width="320" alt="WaverDock">
+</h1>
+
+<p align="center">一款轻巧的 Windows 悬浮程序坞。需要时出现，专注时隐去。</p>
+
 <p align="center">
   <a href="https://github.com/waverlose/waverdock/releases/download/v0.16.8/WaverDock-Setup-0.16.8-x64.exe"><strong>下载安装版</strong></a>
   &nbsp; · &nbsp;
@@ -13,30 +14,25 @@
   <a href="https://github.com/waverlose/waverdock/releases">更新记录</a>
 </p>
 <p align="center">
-  <img src="docs/images/dock.png" width="498" alt="底部程序坞，包含文件资源管理器、记事本、计算器、时钟与音量组件">
+  <img src="docs/images/dock.svg" width="498" alt="透明程序坞上的文件资源管理器、照片、计算器、截图工具和画图依次轻轻放大">
 </p>
 <p align="center"><sub>Windows 10 / 11 · x64 &nbsp; / &nbsp; 简体中文 · English</sub></p>
 
-## 把桌面留给手头的事
+## 整理您的桌面
 
-**拖入即可固定。** 把应用、文件或文件夹拖到程序坞。将一个图标拖到另一个上方稍作停留，就能把它们收进同一组。
+**拖入固定**<br>
+把常用的应用、文件和文件夹拖进程序坞。两个图标叠放片刻，自动成组。
 
-**只显示你需要的窗口。** 可选显示运行中的应用，挑出常用的几个，其余折叠收纳。程序坞能停靠在左侧、右侧或底部，支持自动隐藏与置顶。
+**显示运行应用**<br>
+一眼找到正在使用的应用，轻点切换。常用的留在眼前，其余的折叠收起。
 
-**让工具就在手边。** 从程序坞开始一轮专注，把待办写进每篇笔记的清单，或直接切换音频设备。内置截图支持框选、标注、取色和贴图，历史记录默认关闭。
+**让工具就在手边**<br>
+截一张图，记下一个想法，或开始一轮专注。只把常用的工具放进程序坞。
 
 <p align="center">
   <img src="docs/images/appearance.png" width="49%" alt="调整程序坞的位置、大小与底座样式">
   <img src="docs/images/widgets.png" width="49%" alt="八款可选组件">
 </p>
-
-## 第一次使用
-
-1. 运行安装包并选择安装目录，或将便携版解压到可写目录，双击 <code>WaverDock.exe</code>。
-2. 选好停靠方向，拖入常用应用。在 **外观 → 组件** 中添加时钟、番茄钟或备忘录。
-3. 按 <kbd>Esc</kbd> 收起管理窗口。单击系统托盘里的 WaverDock 可重新打开，右键可完全退出。
-
-后续升级：在 **关于 → 检查更新** 中下载新版，保存工作后点击 **重启并更新**。
 
 <details>
 <summary>从源码运行</summary>

@@ -23,8 +23,10 @@ mod gallery;
 mod interactions;
 #[path = "skin.rs"]
 mod skin;
+pub(crate) use interactions::NoteMotion;
 pub use interactions::NAV_FRAME;
 use interactions::*;
+pub(crate) use note_ui::patch_tabs;
 use skin::*;
 #[path = "theme.rs"]
 mod theme;
@@ -34,7 +36,7 @@ pub use theme::{Style, Theme};
 #[path = "frost.rs"]
 pub(crate) mod frost;
 const FRAME_INSET: i32 = 10;
-const FRAME_RADIUS: i32 = 15;
+pub(crate) const FRAME_RADIUS: i32 = 15;
 const W: i32 = 768;
 const H: i32 = 554;
 type RGB = [u8; 4];
@@ -76,6 +78,7 @@ pub enum Action {
     Toggle(usize),
     Widget(usize),
     Remove(usize),
+    SetIcon(usize, bool),
     Move(usize, i32),
     Scroll,
 }
@@ -127,7 +130,9 @@ impl Canvas {
             };
             match id {
                 Tab(_) => self.rect(x, y, a, b, 9, tint),
-                Move(_, _) | Remove(_) => self.rect(x + 2, y + 3, a - 4, b - 6, 7, tint),
+                Move(_, _) | Remove(_) | SetIcon(_, _) => {
+                    self.rect(x + 2, y + 3, a - 4, b - 6, 7, tint)
+                }
                 Minimize => self.rect(x, y, a, b, 15, tint),
                 Reset | RecordKey => self.rect(x, y + 2, a, b - 3, 7, tint),
                 _ => (),
@@ -855,11 +860,12 @@ impl Manager {
                     let summary = folder
                         .as_ref()
                         .map(|f| format!("{} · {}", lang::tr("应用文件夹"), f.apps.len()));
-                    c.text(289, y - 10, 272, 14, INK, true, &title);
+                    let title_width = if folder.is_none() { 204 } else { 272 };
+                    c.text(289, y - 10, title_width, 14, INK, true, &title);
                     c.text(
                         289,
                         y + 11,
-                        284,
+                        title_width,
                         12,
                         SUB,
                         false,
@@ -896,6 +902,15 @@ impl Manager {
                         c.zone(282, y - 22, 284, 44, OpenFolder(i));
                         c.zone(674, y - 17, 52, 34, OpenFolder(i));
                         continue;
+                    }
+                    let custom = icons[i].custom;
+                    let cy = if custom { y - 11 } else { y };
+                    c.centered(500, cy, 84, 13, INK, false, "更换图标");
+                    c.zone(500, cy - 12, 84, 24, SetIcon(i, false));
+                    c.zone(238, y - 20, 42, 40, SetIcon(i, false));
+                    if custom {
+                        c.centered(500, y + 11, 84, 12, SUB, false, "还原图标");
+                        c.zone(500, y, 84, 23, SetIcon(i, true));
                     }
                     c.text(678, y, 48, 13, [208, 51, 48, 255], false, "移除");
                     c.zone(674, y - 17, 52, 34, Remove(i));
@@ -1307,6 +1322,8 @@ mod tests {
             assert!(g.menu.is_none());
             g.draw(&Options::default(), &paths, &icons, false);
             assert!(g.hit(638, TOP + ROW / 2) == Some(Move(0, 1)));
+            assert!(g.hit(542, TOP + ROW / 2) == Some(SetIcon(0, false)));
+            assert!(g.hit(252, TOP + ROW / 2) == Some(SetIcon(0, false)));
             assert!(g.hit(741, 200) == Some(Scroll));
             assert!(g.hit(696, 418) == Some(Remove(5)));
             g.wheel(-60, 7);

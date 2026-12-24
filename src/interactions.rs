@@ -217,6 +217,65 @@ impl Glide {
         }
     }
 }
+#[derive(Default)]
+pub(crate) struct NoteMotion {
+    clock: Option<FrameClock>,
+    glide: Option<Glide>,
+}
+impl NoteMotion {
+    fn target(tasks: bool) -> Indicator {
+        Indicator {
+            left: if tasks { 83. } else { 17. },
+            width: 66.,
+            top: 12.,
+            height: 27.,
+        }
+    }
+    pub fn mark(&self, tasks: bool) -> (f32, f32) {
+        let to = Self::target(tasks);
+        let m = self.glide.as_ref().map_or(to, |g| {
+            g.frame(to, g.start.unwrap().elapsed().as_secs_f32() / 0.275)
+        });
+        (m.left, m.width)
+    }
+    pub fn switch(&mut self, h: HWND, from_tasks: bool, effects: bool) {
+        let (left, width) = self.mark(from_tasks);
+        self.glide = None;
+        if !effects {
+            return;
+        }
+        if self.clock.is_none() {
+            self.clock = FrameClock::new(h);
+        }
+        if let Some(clock) = &mut self.clock {
+            if clock.pending || clock.tx.try_send(()).is_ok() {
+                clock.pending = true;
+                self.glide = Some(Glide {
+                    from: Indicator {
+                        left,
+                        width,
+                        ..Self::target(from_tasks)
+                    },
+                    side: false,
+                    start: Some(Instant::now()),
+                });
+            }
+        }
+    }
+    pub fn tick(&mut self, effects: bool) {
+        if let Some(clock) = &mut self.clock {
+            clock.pending = effects
+                && self
+                    .glide
+                    .as_ref()
+                    .is_some_and(|g| g.start.unwrap().elapsed() < Duration::from_millis(275))
+                && clock.tx.try_send(()).is_ok();
+            if !clock.pending {
+                self.glide = None;
+            }
+        }
+    }
+}
 impl Manager {
     pub unsafe fn navigate(&mut self, tab: usize, effects: bool) {
         if tab == self.tab {
