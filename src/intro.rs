@@ -140,68 +140,36 @@ impl Canvas {
                 true,
             );
         } else {
-            self.text(225, 120, 490, 27, INK, true, "WaverDock");
-            self.text(
-                226,
-                161,
-                480,
-                15,
+            if opt.style.effects {
+                self.zone(247, 130, 462, 160, Signature);
+            }
+            self.centered(
+                222,
+                347,
+                512,
+                17,
+                INK,
+                true,
+                concat!("WaverDock   ", env!("CARGO_PKG_VERSION")),
+            );
+            self.centered(
+                222,
+                379,
+                512,
+                14,
                 SUB,
                 false,
                 pick("由 waverlose 开发", "Developed by waverlose"),
             );
-            self.group(209, 136);
-            self.text(242, 243, 210, 15, INK, false, pick("当前版本", "Version"));
-            self.text(
-                556,
-                243,
-                164,
-                14,
-                SUB,
-                false,
-                concat!("v", env!("CARGO_PKG_VERSION"), "   /   Windows x64"),
-            );
-            self.rule(277);
-            self.text(
-                242,
-                311,
-                200,
-                15,
-                INK,
-                false,
-                pick("软件更新", "Software update"),
-            );
             self.pill(
-                558,
-                311,
-                157,
-                pick("选择本地安装包", "Select installer"),
+                328,
+                465,
+                145,
+                pick("本地更新", "Local update"),
                 Update,
                 false,
             );
-            self.text(
-                226,
-                373,
-                505,
-                13,
-                SUB,
-                false,
-                pick(
-                    "仅检查本地安装包的版本，不联网。",
-                    "Offline only. Select a trusted WaverDock setup file.",
-                ),
-            );
-            self.group(437, 68);
-            self.text(
-                242,
-                471,
-                270,
-                15,
-                INK,
-                false,
-                pick("首次使用引导", "Getting started"),
-            );
-            self.pill(594, 471, 121, pick("重新查看", "View guide"), Guide, false);
+            self.pill(483, 465, 145, pick("使用引导", "View guide"), Guide, false);
         }
     }
 }
@@ -437,7 +405,7 @@ impl Demo {
                     .get(target)
                     .map(|p| apps::title(p))
                     .unwrap_or_else(|| "WaverDock".to_string());
-                c.centered(centre as i32 - 100, 89, 200, 12, WHITE, false, &name);
+                name_text(&mut c.p, &name, centre, 93., s);
             } else if playing {
                 c.raw_rect(x as i32 - 5, y as i32 - 5, 10, 10, 5, [255, 255, 255, 215]);
             }

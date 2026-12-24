@@ -261,6 +261,7 @@ impl Motion {
 }
 impl Manager {
     pub unsafe fn motion_event(&mut self, msg: &MSG, x: i32, y: i32, enabled: bool) {
+        self.signature_event(msg, x, y, enabled);
         match msg.message {
             WM_TIMER if msg.wParam == TIMER => self.motion.tick(self.h, self.layer),
             WM_MOUSEMOVE | WM_LBUTTONUP
@@ -343,6 +344,193 @@ fn motion_round_trip() {
                 if let Some(f) = &mut output {
                     use std::io::Write;
                     f.write_all(data).unwrap();
+                }
+            }
+        }
+    }
+}
+
+// The larger About signature reuses the small wordmark's perspective projection.
+// Only this horizontal strip is restored and repainted while it moves.
+const ART_TIMER: usize = 85;
+#[derive(Default)]
+pub(super) struct SignatureArt {
+    base: Vec<u8>,
+    pose: Pose,
+    goal: Pose,
+    last: Option<Instant>,
+    pulse: Option<Instant>,
+    style: Style,
+    running: bool,
+}
+impl SignatureArt {
+    fn span(size: SIZE, s: f32) -> std::ops::Range<usize> {
+        let stride = size.cx as usize * 4;
+        (85. * s) as usize * stride..(321. * s) as usize * stride
+    }
+    unsafe fn paint(&mut self, b: &Bitmap, size: SIZE, s: f32) -> bool {
+        let now = Instant::now();
+        let dt = self
+            .last
+            .replace(now)
+            .map_or(0.016, |t| (now - t).as_secs_f32().min(0.05));
+        let moving = follow(&mut self.pose, self.goal, dt);
+        let t = self
+            .pulse
+            .map_or(1., |at| (now - at).as_secs_f32() / 1.32)
+            .min(1.);
+        if t >= 1. {
+            self.pulse = None;
+        }
+        let kick = (t * std::f32::consts::TAU * 1.65).sin() * (1. - t).powi(2);
+        let [u, v, lift] = self.pose;
+        let view = View::new([u * 0.86, v * 0.82, lift * 1.7 + kick * 3.]);
+        let tex = texture();
+        let ratio = tex.width() as f32 / WIDTH;
+        let stride = size.cx as usize;
+        let dst = std::slice::from_raw_parts_mut(b.data, stride * size.cy as usize * 4);
+        dst[Self::span(size, s)].copy_from_slice(&self.base);
+        let dark = self.style.theme == Theme::Black;
+        let purple = self.style.theme == Theme::Purple;
+        let ink: [u32; 3] = if dark {
+            [255, 251, 249]
+        } else if purple {
+            [98, 36, 56]
+        } else {
+            [50, 28, 13]
+        };
+        let ribbon: [u32; 3] = if purple {
+            [232, 96, 135]
+        } else if dark {
+            [255, 206, 171]
+        } else {
+            [177, 97, 45]
+        };
+        let blend = |px: &mut [u8], col: [u32; 3], alpha: f32| {
+            let a = (alpha * 255.).clamp(0., 255.) as u32;
+            for i in 0..3 {
+                px[i] = ((col[i] * a + px[i] as u32 * (255 - a) + 127) / 255) as u8;
+            }
+            px[3] = (a + (px[3] as u32 * (255 - a) + 127) / 255) as u8;
+        };
+        for ix in (205. * s) as usize..(750. * s) as usize {
+            let x = (ix as f32 + 0.5) / s;
+            let q = (x - 478.) / 270.;
+            let edge = (1. - q * q).max(0.);
+            let sweep = (1. - ((q + 1.42 - 2.84 * t) / 0.37).abs()).max(0.).powi(2);
+            let phase = 3.8 * q + 0.65 * u + kick;
+            let wave_y = 276. + (phase + 0.35).sin() * 13. + v * 9. - sweep * 12.;
+            let depth = 17. + 12. * (phase - 1.).cos() + lift * 6.;
+            for iy in (87. * s) as usize..(320. * s) as usize {
+                let y = (iy as f32 + 0.5) / s;
+                let j = (iy * stride + ix) * 4;
+                let px = &mut dst[j..j + 4];
+                let dy = (y - wave_y) / depth;
+                let fade = (1. - ((y - 205.) / 114.).abs().powi(4)).max(0.);
+                let glow = edge * fade * (0.09 + 0.12 * lift + 0.13 * sweep)
+                    / (1. + ((q - u * 0.57) * 1.9).powi(2) + ((y - 200. - v * 31.) / 68.).powi(2));
+                let silk = if dy.abs() < 1. {
+                    let crease = (1. - dy.abs()).powi(3);
+                    crease * (0.17 + 0.21 * lift + 0.36 * sweep) * (if dy < 0. { 1. } else { 0.32 })
+                } else {
+                    0.
+                };
+                let a = glow + silk * edge * (1. - ((y - 275.) / 45.).abs().powi(4)).max(0.);
+                if a > 0.004 {
+                    blend(px, ribbon, a);
+                }
+                let (tx, ty) = view.uv((x - 478.) / 2.9 + CX, (y - 200.) / 2.9 + CY);
+                let (tx, ty) = (tx * ratio, ty * ratio);
+                if tx < 0.
+                    || ty < 0.
+                    || tx >= tex.width() as f32 - 1.
+                    || ty >= tex.height() as f32 - 1.
+                {
+                    continue;
+                }
+                let idx = (ty as usize * tex.width() as usize + tx as usize) * 4 + 3;
+                let (fx, fy) = (tx.fract(), ty.fract());
+                let sample =
+                    |i: usize| tex.data()[i] as f32 * (1. - fx) + tex.data()[i + 4] as f32 * fx;
+                let alpha =
+                    (sample(idx) * (1. - fy) + sample(idx + 4 * tex.width() as usize) * fy) / 255.;
+                if alpha > 0. {
+                    blend(px, ink, alpha);
+                    if sweep > 0. {
+                        blend(px, ribbon, sweep * alpha * 0.87);
+                    }
+                }
+            }
+        }
+        moving || self.pulse.is_some()
+    }
+}
+impl Manager {
+    pub(super) unsafe fn signature_frame(
+        &mut self,
+        b: &Bitmap,
+        size: SIZE,
+        s: f32,
+        style: Style,
+        preview: bool,
+    ) {
+        if self.tab != 6 {
+            self.signature = Default::default();
+            KillTimer(self.h, ART_TIMER);
+            return;
+        }
+        let art = &mut self.signature;
+        let span = SignatureArt::span(size, s);
+        if art.base.is_empty() && style.effects && !preview {
+            art.pulse = Some(Instant::now());
+        }
+        art.base = std::slice::from_raw_parts(b.data.add(span.start), span.len()).to_vec();
+        art.style = style;
+        if art.paint(b, size, s) && !preview && !art.running {
+            art.running = SetTimer(self.h, ART_TIMER, 16, None) != 0;
+        }
+    }
+    pub unsafe fn signature_pulse(&mut self, style: Style) {
+        if self.tab == 6 && style.effects {
+            self.signature.pulse = Some(Instant::now());
+            self.signature.running = SetTimer(self.h, ART_TIMER, 16, None) != 0;
+        }
+    }
+    unsafe fn signature_event(&mut self, msg: &MSG, x: i32, y: i32, enabled: bool) {
+        if self.tab != 6 {
+            return;
+        }
+        let art = &mut self.signature;
+        if msg.message == WM_TIMER && msg.wParam == ART_TIMER {
+            if let Some(frame) = self.motion.frame.as_ref() {
+                if IsWindowVisible(self.h) != 0 && !art.base.is_empty() {
+                    let again = art.paint(&frame.bmp, frame.size, frame.scale);
+                    frame.present(self.layer);
+                    if again {
+                        return;
+                    }
+                }
+            }
+            KillTimer(self.h, ART_TIMER);
+            art.running = false;
+        } else if matches!(msg.message, WM_MOUSEMOVE | 0x02a3 | WM_KILLFOCUS) {
+            let on = msg.message == WM_MOUSEMOVE
+                && enabled
+                && (247..709).contains(&x)
+                && (130..290).contains(&y);
+            let next = if on {
+                [
+                    (x - 478) as f32 / 231.,
+                    ((y - 201) as f32 / 73.).clamp(-1., 1.),
+                    1.,
+                ]
+            } else {
+                [0.; 3]
+            };
+            if art.goal != next {
+                art.goal = next;
+                if !art.running {
+                    art.running = SetTimer(self.h, ART_TIMER, 16, None) != 0;
                 }
             }
         }

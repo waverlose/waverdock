@@ -1107,6 +1107,7 @@ unsafe fn run() {
                                 save = true;
                             }
 
+                            Signature => gui.signature_pulse(opt.style),
                             Language => {
                                 opt.english = !opt.english;
                                 lang::set(opt.english);
@@ -1850,6 +1851,7 @@ unsafe fn run() {
                 if let Some(t) = drop_at {
                     rect(slots[t].0 - 21., 34., 42., 42., 13., [135, 183, 255, 70]);
                 }
+                let mut label_top = 0.;
                 let top = if dragging {
                     from
                 } else {
@@ -1883,6 +1885,9 @@ unsafe fn run() {
                         - a / 2.
                         - if held && dragging { 12. } else { 12. * zoom[i] })
                         * s;
+                    if label == Some(i) {
+                        label_top = ty / s;
+                    }
                     let (cx, cy) = axis.point(mid, ty / s + a / 2.);
                     let mut pose = motion[i];
                     if side {
@@ -1956,7 +1961,17 @@ unsafe fn run() {
                             &name
                         }
                     };
-                    dock_caption(&axis, &mut p, display, slots[i].0, s, false);
+                    if side {
+                        dock_caption(&axis, &mut p, display, slots[i].0, s, false);
+                    } else {
+                        name_text(
+                            &mut p,
+                            display,
+                            slots[i].0,
+                            (label_top - 19.).clamp(14., 43.),
+                            s,
+                        );
+                    }
                 }
                 if fold > 0. {
                     for c in p.data_mut() {
@@ -2210,9 +2225,111 @@ unsafe fn dock_caption(
         None,
     );
 }
+// Prefer system sans-serif faces; keep the handwritten artwork for branding only.
+unsafe fn name_text(p: &mut Pixmap, label: &str, cx: f32, cy: f32, s: f32) {
+    const AA: usize = 3;
+    let text = lang::tr(label);
+    let chinese = text.chars().any(|c| matches!(c,'一'..='鿿'|'㐀'..='䶿'));
+    let faces = if chinese {
+        ["PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI"]
+    } else {
+        ["SF Pro Text", "Segoe UI Variable Text", "Segoe UI"]
+    };
+    let width = p.width().min((280. * s).ceil() as u32) as usize;
+    let height = (28. * s).ceil() as usize;
+    if width < 10 || height < 1 {
+        return;
+    }
+    let stride = width * AA;
+    let b = Bitmap::new(stride as i32, (height * AA) as i32);
+    write_bytes(b.data, 0, stride * height * AA * 4);
+    let mut font = null_mut();
+    let mut old = null_mut();
+    for (i, face) in faces.iter().enumerate() {
+        let size = 14.;
+        font = CreateFontW(
+            -(size * s * AA as f32).round() as i32,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            4,
+            0,
+            w(face).as_ptr(),
+        );
+        old = SelectObject(b.dc, font);
+        let mut actual = [0u16; 64];
+        GetTextFaceW(b.dc, 64, actual.as_mut_ptr());
+        let actual = String::from_utf16_lossy(&actual);
+        if i == 2 || actual.starts_with(face) || actual.starts_with("苹方") {
+            break;
+        }
+        SelectObject(b.dc, old);
+        DeleteObject(font);
+    }
+    SetTextColor(b.dc, 0xffffff);
+    SetBkMode(b.dc, 1);
+    let mut r = RECT {
+        left: 6,
+        top: 0,
+        right: stride as i32 - 6,
+        bottom: (height * AA) as i32,
+    };
+    DrawTextW(
+        b.dc,
+        w(text).as_ptr(),
+        -1,
+        &mut r,
+        DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    GdiFlush();
+    SelectObject(b.dc, old);
+    DeleteObject(font);
+    let mask = std::slice::from_raw_parts(b.data, stride * height * AA * 4);
+    let mut glyph = Pixmap::new(width as _, height as _).unwrap();
+    let (mut lo, mut hi) = (width, 0usize);
+    for (i, out) in glyph.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % width, i / width);
+        let mut sum = 0u32;
+        for dy in 0..AA {
+            let j = ((y * AA + dy) * stride + x * AA) * 4 + 1;
+            sum += mask[j] as u32 + mask[j + 4] as u32 + mask[j + 8] as u32;
+        }
+        if sum > 0 {
+            lo = lo.min(x);
+            hi = hi.max(x);
+            out.fill(((sum + 4) / 9) as u8);
+        }
+    }
+    if hi < lo {
+        return;
+    }
+    let margin = ((p.width() as usize - (hi - lo + 1)) / 2).min(2) as i32;
+    let left = ((cx * s).round() as i32 - width as i32 / 2).clamp(
+        margin - lo as i32,
+        p.width() as i32 - 1 - margin - hi as i32,
+    );
+    p.draw_pixmap(
+        left,
+        (cy * s - height as f32 / 2.).round() as i32,
+        glyph.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
 // Rasterize a single line into a luminance mask so ClearType does not
 // leave colored edges on the per-pixel alpha surface.
 unsafe fn caption(p: &mut Pixmap, label: &str, center: f32, s: f32, action: bool) {
+    if !action {
+        return name_text(p, label, center, 14., s);
+    }
     let width = p.width() as i32;
     let height = (27. * s).ceil() as i32;
     let b = Bitmap::new(width, height);
@@ -2292,6 +2409,15 @@ mod tests {
         let mut p = Pixmap::new(240, 36).unwrap();
         unsafe {
             caption(&mut p, "WaverDock", 120., 1., false);
+        }
+        if let Ok(path) = std::env::var("WAVER_FONT_PREVIEW") {
+            let mut sample = Pixmap::new(460, 100).unwrap();
+            sample.fill(tiny_skia::Color::from_rgba8(28, 28, 31, 255));
+            unsafe {
+                name_text(&mut sample, "WaverDock", 115., 44., 1.5);
+                name_text(&mut sample, "文件资源管理器", 115., 21., 1.5);
+            }
+            sample.save_png(path).unwrap();
         }
         assert!(p.pixels().iter().any(|v| v.alpha() > 0));
         assert!(p.pixels().iter().all(|v| v.red().abs_diff(v.alpha()) <= 6));

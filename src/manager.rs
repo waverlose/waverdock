@@ -47,6 +47,7 @@ pub enum Action {
     Language,
     Start(bool),
     Guide,
+    Signature,
     Update,
 
     RecordKey,
@@ -258,6 +259,7 @@ pub struct Manager {
     pub conflict: bool,
     pub invalid: bool,
     motion: wordmark::Motion,
+    signature: wordmark::SignatureArt,
     layer: HWND,
     pub(crate) glass: Option<frost::Frost>,
     surface_size: (i32, i32),
@@ -344,6 +346,7 @@ impl Manager {
             surface_size: (0, 0),
             h,
             tab: 0,
+            signature: Default::default(),
             demo: Default::default(),
             menu: None,
             startup: false,
@@ -842,6 +845,7 @@ impl Manager {
             );
             self.surface_size = (size.cx, size.cy);
         }
+        self.signature_frame(&b, size, s, opt.style, preview);
         self.motion.install(
             self.h,
             self.layer,
@@ -1034,8 +1038,10 @@ mod tests {
                 assert!(g.hit(577, 297) == Some(DockEdge(dock::Edge::Right)));
                 g.tab = 6;
                 g.draw(&sample, &paths, &icons, false);
-                assert!(g.hit(620, 311) == Some(Update));
-                assert!(g.hit(620, 471) == Some(Guide));
+                assert!(g.hit(478, 200) == Some(Signature));
+                g.signature_pulse(sample.style);
+                assert!(g.hit(400, 465) == Some(Update));
+                assert!(g.hit(550, 465) == Some(Guide));
             }
             g.tab = 0;
             g.draw(&sample, &paths, &icons, false);
